@@ -203,15 +203,25 @@ object Processes {
             windows -> javaBin.resolve("java.exe")
             else -> javaBin.resolve("java")
         }
-        val cmd = listOf(
-            java.toString(),
-            "-Xms8m", "-Xmx48m", "-Xss256k",
-            "-XX:+UseSerialGC", "-XX:MaxNewSize=8m", "-XX:-ShrinkHeapInSteps",
-            "-XX:+UseCompactObjectHeaders", "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1",
-            "-Dmindcraft.home=${layout.home}",
-            "-cp", System.getProperty("java.class.path"),
-            MAIN,
-        ) + args
+        val cmd = buildList {
+            add(java.toString())
+            add("-Xms8m")
+            add("-Xmx48m")
+            add("-XX:+UseSerialGC")
+            add("-XX:MaxNewSize=8m")
+            add("-XX:-ShrinkHeapInSteps")
+            if (Runtime.version().feature() >= 25) {
+                add("-XX:+UseCompactObjectHeaders")
+                if (Platform.current().os == "linux") add("-XX:TrimNativeHeapInterval=30000")
+            }
+            add("-XX:TieredStopAtLevel=1")
+            add("-XX:CICompilerCount=1")
+            add("-Dmindcraft.home=${layout.home}")
+            add("-cp")
+            add(System.getProperty("java.class.path"))
+            add(MAIN)
+            addAll(args)
+        }
         val setsid = listOf("/usr/bin/setsid", "/bin/setsid").map(::File).firstOrNull { it.canExecute() }
         return if (detached && !windows && setsid != null) listOf(setsid.path) + cmd else cmd
     }

@@ -41,10 +41,11 @@ suspend fun <T> onMainThread(block: () -> T): T {
     if (client.isSameThread) return block()
     return suspendCancellableCoroutine { cont ->
         client.execute {
+            if (!cont.isActive) return@execute
             try {
                 cont.resume(block())
             } catch (e: Throwable) {
-                cont.resumeWithException(e)
+                if (cont.isActive) cont.resumeWithException(e)
             }
         }
     }

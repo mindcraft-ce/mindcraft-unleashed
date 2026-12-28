@@ -1007,4 +1007,29 @@ class TaskLoopTest {
         assertTrue(circuitBreakers.isEmpty())
         assertTrue(h.historyText().none { "Repeat failure (2x)" in it }, "Nudge must not fire when circuit breaker is disabled")
     }
+
+    @Test
+    fun stopDuringToolPreservesQueuedNoteForNextTurn() {
+        val h = host()
+        h.onTool = { name, _ ->
+            if (name == "mine") {
+                h.loop.stop()
+                h.loop.enqueueNote("BRAIN", "start new directive")
+            }
+            "ok"
+        }
+        h.script = { listOf(calls(mineLog), calls(done))[it] }
+        h.run()
+
+        val deadline = System.currentTimeMillis() + 2_000
+        while ((h.requests.size < 2 || turnEnds.size < 2) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+        assertEquals(2, h.requests.size, "Follow-up turn should run for note queued after stop()")
+        assertTrue(
+            h.requests[1].any { it.content == "[BRAIN]: start new directive" },
+            "Queued note should survive stop() unwind and reach the follow-up turn"
+        )
+        assertEquals(listOf("stopped", "done"), turnEnds.map { it.data["end_reason"] })
+    }
 }

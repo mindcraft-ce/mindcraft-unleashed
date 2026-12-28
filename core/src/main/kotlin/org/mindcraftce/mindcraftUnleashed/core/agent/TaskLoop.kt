@@ -112,11 +112,11 @@ class TaskLoop<T : ToolSpec>(private val agent: TaskHost<T>) {
                     turnHandoff = "reset"
                     break
                 }
-                drainSystemNotes()
                 if (stopRequested || stopEpoch.get() != turnStopEpoch) {
                     if (turnHandoff == null) turnHandoff = "stopped"
                     break
                 }
+                drainSystemNotes()
                 budget = maxOf(budget, commandBudget())
                 if (commandsRun >= budget) break
                 if (++iterations > agent.behavior.maxCommandsHardCap) break

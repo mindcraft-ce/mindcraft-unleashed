@@ -603,8 +603,9 @@ class Agent(
     }
 
     fun tick() {
+        val connected = client.player != null && client.level != null
         deathWatcher.tick()
-        modeRunner.tick()
+        if (connected) modeRunner.tick()
         idleLook.tick(client)
         packs.tick()
         gaps.tick()
@@ -612,10 +613,10 @@ class Agent(
             researchMailTicks = 0
             scope.launch { research.deliver() }
         }
-        selfPrompter.tick()
+        if (connected) selfPrompter.tick()
         vision.tick()
         training.tick()
-        if (config.behavior.brainEnabled) brain.tick()
+        if (connected && config.behavior.brainEnabled) brain.tick()
 
         if (++pulseTickCounter >= 20) {
             pulseTickCounter = 0
@@ -1493,6 +1494,7 @@ class Agent(
         research.stop()
         packs.unload()
         deathWatcher.shutdown()
+        modeRunner.shutdown()
         brain.shutdown()
         vision.stop()
         voice.stop()

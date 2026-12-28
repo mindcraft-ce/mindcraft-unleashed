@@ -30,6 +30,8 @@ import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.opt.HeadlessRuntime
 import org.slf4j.LoggerFactory
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 import kotlin.math.abs
 
@@ -67,8 +69,8 @@ data class PathStatus(
 class Navigation(private val client: Minecraft) {
     private val logger = LoggerFactory.getLogger("MindcraftNav")
 
-    private var _baritone: IBaritone? = null
-    private var listenerRegistered = false
+    @Volatile private var _baritone: IBaritone? = null
+    private val listenerRegistered = AtomicBoolean(false)
 
     val baritone: IBaritone?
         get() {
@@ -79,7 +81,7 @@ class Navigation(private val client: Minecraft) {
                     logger.warn("Baritone unavailable: ${e.javaClass.simpleName}: ${e.message}")
                 }
             }
-            if (_baritone != null && !listenerRegistered) registerTickListener()
+            if (_baritone != null && listenerRegistered.compareAndSet(false, true)) registerTickListener()
             return _baritone
         }
 
@@ -87,9 +89,13 @@ class Navigation(private val client: Minecraft) {
 
     @Volatile var maxTravelBlocks: Int = DEFAULT_MAX_TRAVEL_BLOCKS
 
-    @Volatile private var activeDeferred: CompletableDeferred<PathOutcome>? = null
-    @Volatile private var activeCheck: (() -> Boolean)? = null
-    @Volatile private var activeFailFast: (() -> PathResult?)? = null
+    private class ActiveOp(
+        val deferred: CompletableDeferred<PathOutcome>,
+        val check: () -> Boolean,
+        val failFast: (() -> PathResult?)?,
+    )
+
+    private val activeOp = AtomicReference<ActiveOp?>(null)
     @Volatile private var fallbackWalking: Boolean = false
     @Volatile private var lastControlledMs: Long = -1L
 
@@ -161,13 +167,12 @@ class Navigation(private val client: Minecraft) {
 
     private fun registerTickListener() {
         val b = _baritone ?: return
-        listenerRegistered = true
         b.gameEventHandler.registerEventListener(object : AbstractGameEventListener {
             override fun onTick(event: TickEvent) {
                 if (event.type == TickEvent.Type.IN) {
                     isControllingMovement
                 }
-                val deferred = activeDeferred ?: return
+                val op = activeOp.get() ?: return
                 try {
                     // travel has to move to count, mine/build/farm can stand still
                     if (_baritone?.pathingBehavior?.isPathing == true) {
@@ -181,23 +186,20 @@ class Navigation(private val client: Minecraft) {
                         }
                     }
 
-                    activeFailFast?.invoke()?.let { early ->
-                        activeCheck = null
-                        activeFailFast = null
-                        activeDeferred = null
-                        try { _baritone?.pathingBehavior?.cancelEverything() } catch (e: Exception) {
-                            logger.debug("Baritone cancel on fail-fast failed: ${e.message}")
+                    op.failFast?.invoke()?.let { early ->
+                        if (activeOp.compareAndSet(op, null)) {
+                            try { _baritone?.pathingBehavior?.cancelEverything() } catch (e: Exception) {
+                                logger.debug("Baritone cancel on fail-fast failed: ${e.message}")
+                            }
+                            op.deferred.complete(PathOutcome(early))
                         }
-                        deferred.complete(PathOutcome(early))
                         return
                     }
 
-                    val check = activeCheck ?: return
-                    if (!check()) {
-                        activeCheck = null
-                        activeFailFast = null
-                        activeDeferred = null
-                        deferred.complete(PathOutcome(PathResult.SUCCESS))
+                    if (!op.check()) {
+                        if (activeOp.compareAndSet(op, null)) {
+                            op.deferred.complete(PathOutcome(PathResult.SUCCESS))
+                        }
                     }
                 } catch (e: Exception) {
                     logger.debug("Baritone tick listener failed: ${e.message}")
@@ -225,24 +227,19 @@ class Navigation(private val client: Minecraft) {
         idleTimeoutMs: Long,
         failFast: (() -> PathResult?)? = null
     ): PathOutcome {
-        activeDeferred?.complete(PathOutcome(PathResult.CANCELLED, StopCause(StopKind.REPLACED, "replaced by a newer navigation request")))
-        val deferred = CompletableDeferred<PathOutcome>()
-        activeCheck = isStillActive
-        activeFailFast = failFast
+        val op = ActiveOp(CompletableDeferred(), isStillActive, failFast)
         lastProgressMs = System.currentTimeMillis()
-        activeDeferred = deferred
+        activeOp.getAndSet(op)?.deferred?.complete(
+            PathOutcome(PathResult.CANCELLED, StopCause(StopKind.REPLACED, "replaced by a newer navigation request"))
+        )
         try {
             while (true) {
-                withTimeoutOrNull(PROGRESS_POLL_MS) { deferred.await() }?.let { return it }
+                withTimeoutOrNull(PROGRESS_POLL_MS) { op.deferred.await() }?.let { return it }
                 if (System.currentTimeMillis() - lastProgressMs >= idleTimeoutMs) return PathOutcome(PathResult.TIMEOUT)
             }
         } finally {
-            // a newer op might have replaced the active deferred
-            if (activeDeferred === deferred) {
-                activeCheck = null
-                activeFailFast = null
-                activeDeferred = null
-            }
+            // a newer op might have replaced this active op
+            activeOp.compareAndSet(op, null)
         }
     }
 
@@ -299,27 +296,35 @@ class Navigation(private val client: Minecraft) {
         isActive: (IBaritone) -> Boolean,
         earlyComplete: (() -> PathResult?)? = null
     ): PathOutcome {
-        var activated = false
-        val activateDeadline = System.currentTimeMillis() + 3000
-        while (System.currentTimeMillis() < activateDeadline) {
-            delay(100)
-            if (onMainThread { active(b, isActive) }) {
-                activated = true
-                break
+        try {
+            var activated = false
+            val activateDeadline = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < activateDeadline) {
+                delay(100)
+                if (onMainThread { active(b, isActive) }) {
+                    activated = true
+                    break
+                }
             }
-        }
-        if (!activated) return PathOutcome(PathResult.FAILED)
+            if (!activated) {
+                onMainThread { runCatching { b.pathingBehavior.cancelEverything() } }
+                return PathOutcome(PathResult.FAILED)
+            }
 
-        val outcome = awaitCompletionOutcome(
-            { active(b, isActive) },
-            timeoutMs,
-            failFast = {
-                if (unreachableHits >= unreachableLimit) PathResult.FAILED
-                else earlyComplete?.invoke()
-            }
-        )
-        if (outcome.result == PathResult.TIMEOUT) stop()
-        return outcome
+            val outcome = awaitCompletionOutcome(
+                { active(b, isActive) },
+                timeoutMs,
+                failFast = {
+                    if (unreachableHits >= unreachableLimit) PathResult.FAILED
+                    else earlyComplete?.invoke()
+                }
+            )
+            if (outcome.result == PathResult.TIMEOUT) stop()
+            return outcome
+        } catch (e: CancellationException) {
+            cleanup { onMainThread { runCatching { b.pathingBehavior.cancelEverything() } } }
+            throw e
+        }
     }
 
     private fun active(b: IBaritone, isActive: (IBaritone) -> Boolean): Boolean = try {
@@ -479,7 +484,7 @@ class Navigation(private val client: Minecraft) {
                 }
             }
         }
-        val before = cells.map { level.getBlockState(it) }
+        val before = onMainThread { cells.map { level.getBlockState(it) } }
         val guard = NetProgressGuard(timeoutMs, BUILD_NO_PROGRESS_MS, 1.0, System.currentTimeMillis())
         var lastCount = 0L
         var changed = 0
@@ -567,7 +572,8 @@ class Navigation(private val client: Minecraft) {
         runProcess(timeoutMs, { it.followProcess.follow { e -> e.id == entity.id } }, { it.followProcess.isActive })
 
     fun stopFollowing() {
-        try { _baritone?.followProcess?.cancel() } catch (_: Exception) {}
+        val action = Runnable { try { _baritone?.followProcess?.cancel() } catch (_: Exception) {} }
+        if (client.isSameThread) action.run() else client.execute(action)
     }
 
     suspend fun elytraTo(pos: BlockPos, timeoutMs: Long = 300_000): PathResult {
@@ -581,10 +587,7 @@ class Navigation(private val client: Minecraft) {
 
     fun stop(cause: StopCause? = null) {
         val effective = cause ?: StopCause(StopKind.STOPPED, "stopped")
-        activeDeferred?.complete(PathOutcome(PathResult.CANCELLED, effective))
-        activeCheck = null
-        activeFailFast = null
-        activeDeferred = null
+        activeOp.getAndSet(null)?.deferred?.complete(PathOutcome(PathResult.CANCELLED, effective))
         client.execute {
             try { _baritone?.pathingBehavior?.cancelEverything() } catch (_: Exception) {}
         }
@@ -596,7 +599,7 @@ class Navigation(private val client: Minecraft) {
     // true whenever Baritone is actively executing, calculating, replanning, or running any process (or fallback walk is active)
     val isControllingMovement: Boolean
         get() {
-            val active = activeDeferred != null || fallbackWalking || try {
+            val active = activeOp.get() != null || fallbackWalking || try {
                 val b = _baritone ?: return false
                 b.pathingBehavior.isPathing ||
                     b.pathingBehavior.hasPath() ||
@@ -761,20 +764,21 @@ class Navigation(private val client: Minecraft) {
 
     // stops baritone filling lava/water sources while pathing around a pool
     suspend fun <T> preservingFluids(block: suspend () -> T): T {
-        val previous = onMainThread {
-            runCatching {
-                val setting = BaritoneAPI.getSettings().allowPlaceInFluidsSource
-                setting.value.also { setting.value = false }
-            }.getOrNull()
-        }
+        var previous: Boolean? = null
         return try {
+            onMainThread {
+                runCatching {
+                    val setting = BaritoneAPI.getSettings().allowPlaceInFluidsSource
+                    previous = setting.value
+                    setting.value = false
+                }
+            }
             block()
         } finally {
-            if (previous != null) {
-                cleanup {
-                    onMainThread {
-                        runCatching { BaritoneAPI.getSettings().allowPlaceInFluidsSource.value = previous }
-                    }
+            cleanup {
+                onMainThread {
+                    val prev = previous ?: return@onMainThread
+                    runCatching { BaritoneAPI.getSettings().allowPlaceInFluidsSource.value = prev }
                 }
             }
         }

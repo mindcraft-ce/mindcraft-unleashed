@@ -50,8 +50,13 @@ class BlockPalette(
     private val faceWorkerRunning = AtomicBoolean(false)
     private val tintedTextures = ConcurrentHashMap<Pair<VisionTexture, Int>, VisionTexture>()
 
-    fun clearTintedCache() {
+    fun clearFaces() {
+        faceQueue.clear()
         tintedTextures.clear()
+        val f = palette.faces
+        val n = minOf(palette.size, f.size)
+        for (i in 1 until n) f[i] = null
+        facesRequested.set(false)
     }
 
     // main thread only
@@ -143,7 +148,7 @@ class BlockPalette(
         }
         val id = BuiltInRegistries.BLOCK.getKey(state.block)
         if (faces.any { it == null }) {
-            resolveFacesFromResources(id, tint, faces)
+            resolveFacesFromResources(state, id, tint, faces)
         }
         if (faces.any { it == null }) {
             fun guess(vararg suffixes: String): VisionTexture? = suffixes.firstNotNullOfOrNull {
@@ -159,25 +164,48 @@ class BlockPalette(
                     1 -> top
                     else -> side
                 } ?: continue
-                // only tint grass tops and leaves, guessed sides stay untinted
-                faces[d] = if (grassy && (d == 1 || id.path.endsWith("_leaves"))) tinted(t, tint) else t
+                // only tint grass tops and tintable leaves, guessed sides stay untinted
+                faces[d] = if (grassy && (d == 1 || isTintableLeaf(id.path))) tinted(t, tint) else t
             }
         }
         return faces
     }
 
+    private data class ModelVariant(val model: String, val x: Int = 0, val y: Int = 0)
+
     // reads blockstate + model json parent chains directly from ResourceManager (used in headless mode where ModelManager skips baking)
-    private fun resolveFacesFromResources(id: Identifier, tint: Int, faces: Array<VisionTexture?>) {
+    private fun resolveFacesFromResources(state: BlockState, id: Identifier, tint: Int, faces: Array<VisionTexture?>) {
         val rm = client.resourceManager
         val stateJson = loadJson(rm, Identifier.fromNamespaceAndPath(id.namespace, "blockstates/${id.path}.json"))
-        val modelRef = stateJson?.let { firstBlockModelRef(it) } ?: "${id.namespace}:block/${id.path}"
+        val props = stateProperties(state)
+        val variants = stateJson?.let { matchingBlockModels(it, props) }
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf(ModelVariant("${id.namespace}:block/${id.path}"))
+
+        for (variant in variants) {
+            applyModelVariant(rm, variant, id, tint, faces)
+            if (faces.none { it == null }) break
+        }
+    }
+
+    private fun applyModelVariant(
+        rm: net.minecraft.server.packs.resources.ResourceManager,
+        variant: ModelVariant,
+        id: Identifier,
+        tint: Int,
+        faces: Array<VisionTexture?>,
+    ) {
         val texMap = HashMap<String, String>()
-        var current: Identifier? = modelIdToResource(modelRef)
+        var elements: JsonArray? = null
+        var current: Identifier? = modelIdToResource(variant.model)
         var depth = 0
         while (current != null && depth++ < 16) {
             val obj = loadJson(rm, current) ?: break
             (obj["textures"] as? JsonObject)?.forEach { (k, v) ->
                 if (k !in texMap) (v as? JsonPrimitive)?.takeIf { it.isString }?.let { texMap[k] = it.content }
+            }
+            if (elements == null) {
+                elements = obj["elements"] as? JsonArray
             }
             val parent = (obj["parent"] as? JsonPrimitive)?.contentOrNull ?: break
             if (parent.startsWith("builtin/")) break
@@ -185,10 +213,31 @@ class BlockPalette(
         }
         if (texMap.isEmpty()) return
 
+        if (elements != null) {
+            for (el in elements) {
+                val elFaces = (el as? JsonObject)?.get("faces") as? JsonObject ?: continue
+                for ((faceName, faceVal) in elFaces) {
+                    val localDir = directionByName(faceName) ?: continue
+                    val worldDir = rotateDirection(localDir, variant.x, variant.y)
+                    if (faces[worldDir.ordinal] != null) continue
+                    val faceObj = faceVal as? JsonObject ?: continue
+                    val rawRef = (faceObj["texture"] as? JsonPrimitive)?.contentOrNull ?: continue
+                    val resolved = resolveTexRef(rawRef, texMap) ?: continue
+                    val tid = Identifier.tryParse(resolved) ?: continue
+                    val tex = textures.load(Identifier.fromNamespaceAndPath(tid.namespace, "textures/${tid.path}.png")) ?: continue
+                    val hasTint = faceObj["tintindex"] != null
+                    faces[worldDir.ordinal] = if (hasTint) tinted(tex, tint) else tex
+                }
+            }
+            return
+        }
+
+        // fallback for models without explicit elements (e.g., builtin)
         val grassy = overrideColor(id.path) != null
-        for (dir in Direction.entries) {
-            if (faces[dir.ordinal] != null) continue
-            val keys = when (dir) {
+        for (localDir in Direction.entries) {
+            val worldDir = rotateDirection(localDir, variant.x, variant.y)
+            if (faces[worldDir.ordinal] != null) continue
+            val keys = when (localDir) {
                 Direction.DOWN -> FACE_KEYS_DOWN
                 Direction.UP -> FACE_KEYS_UP
                 Direction.NORTH -> FACE_KEYS_NORTH
@@ -200,9 +249,21 @@ class BlockPalette(
             val resolved = resolveTexRef(rawRef, texMap) ?: continue
             val tid = Identifier.tryParse(resolved) ?: continue
             val tex = textures.load(Identifier.fromNamespaceAndPath(tid.namespace, "textures/${tid.path}.png")) ?: continue
-            val shouldTint = grassy && (dir == Direction.UP || id.path.endsWith("_leaves"))
-            faces[dir.ordinal] = if (shouldTint) tinted(tex, tint) else tex
+            val shouldTint = grassy && (localDir == Direction.UP || isTintableLeaf(id.path))
+            faces[worldDir.ordinal] = if (shouldTint) tinted(tex, tint) else tex
         }
+    }
+
+    private fun stateProperties(state: BlockState): Map<String, String> {
+        val props = state.properties
+        if (props.isEmpty()) return emptyMap()
+        val map = HashMap<String, String>(props.size * 2)
+        for (prop in props) {
+            @Suppress("UNCHECKED_CAST")
+            val p = prop as net.minecraft.world.level.block.state.properties.Property<Comparable<Any>>
+            map[p.name] = p.getName(state.getValue(p))
+        }
+        return map
     }
 
     private fun loadJson(rm: net.minecraft.server.packs.resources.ResourceManager, loc: Identifier): JsonObject? {
@@ -211,27 +272,116 @@ class BlockPalette(
         return runCatching { LenientJson.parseToJsonElement(text).jsonObject }.getOrNull()
     }
 
-    private fun firstBlockModelRef(root: JsonObject): String? {
+    private fun matchingBlockModels(root: JsonObject, props: Map<String, String>): List<ModelVariant> {
         val variants = root["variants"] as? JsonObject
         if (variants != null) {
-            variants[""]?.let { extractModel(it) }?.let { return it }
-            for (v in variants.values) extractModel(v)?.let { return it }
+            for ((key, v) in variants) {
+                if (variantKeyMatches(key, props)) {
+                    extractVariant(v)?.let { return listOf(it) }
+                }
+            }
+            variants[""]?.let { extractVariant(it) }?.let { return listOf(it) }
+            for (v in variants.values) extractVariant(v)?.let { return listOf(it) }
         }
         val multipart = root["multipart"] as? JsonArray
         if (multipart != null) {
+            val matched = ArrayList<ModelVariant>()
+            for (part in multipart) {
+                val obj = part as? JsonObject ?: continue
+                val cond = obj["when"] as? JsonObject
+                if (cond == null || multipartMatches(cond, props)) {
+                    obj["apply"]?.let { extractVariant(it) }?.let { matched.add(it) }
+                }
+            }
+            if (matched.isNotEmpty()) return matched
             for (part in multipart) {
                 val apply = (part as? JsonObject)?.get("apply") ?: continue
-                extractModel(apply)?.let { return it }
+                extractVariant(apply)?.let { return listOf(it) }
             }
         }
-        return null
+        return emptyList()
     }
 
-    private fun extractModel(el: JsonElement): String? = when (el) {
-        is JsonObject -> (el["model"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        is JsonArray -> el.firstNotNullOfOrNull { extractModel(it) }
+    private fun variantKeyMatches(key: String, props: Map<String, String>): Boolean {
+        if (key.isEmpty()) return true
+        var start = 0
+        while (start <= key.length) {
+            val comma = key.indexOf(',', start).let { if (it == -1) key.length else it }
+            val eq = key.indexOf('=', start)
+            if (eq <= start || eq >= comma) return false
+            val k = key.substring(start, eq)
+            val v = key.substring(eq + 1, comma)
+            if (props[k] != v) return false
+            start = comma + 1
+        }
+        return true
+    }
+
+    private fun multipartMatches(cond: JsonObject, props: Map<String, String>): Boolean {
+        val orArr = cond["OR"] as? JsonArray
+        if (orArr != null) {
+            return orArr.any { (it as? JsonObject)?.let { c -> multipartMatches(c, props) } == true }
+        }
+        val andArr = cond["AND"] as? JsonArray
+        if (andArr != null) {
+            return andArr.all { (it as? JsonObject)?.let { c -> multipartMatches(c, props) } == true }
+        }
+        for ((k, v) in cond) {
+            val actual = props[k] ?: return false
+            val expected = (v as? JsonPrimitive)?.contentOrNull ?: return false
+            if (actual !in expected.split('|')) return false
+        }
+        return true
+    }
+
+    private fun extractVariant(el: JsonElement): ModelVariant? = when (el) {
+        is JsonObject -> {
+            val model = (el["model"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+            val x = (el["x"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            val y = (el["y"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            ModelVariant(model, x, y)
+        }
+        is JsonArray -> el.firstNotNullOfOrNull { extractVariant(it) }
         else -> null
     }
+
+    private fun directionByName(name: String): Direction? = when (name) {
+        "down" -> Direction.DOWN
+        "up" -> Direction.UP
+        "north" -> Direction.NORTH
+        "south" -> Direction.SOUTH
+        "west" -> Direction.WEST
+        "east" -> Direction.EAST
+        else -> null
+    }
+
+    private fun rotateDirection(dir: Direction, xDeg: Int, yDeg: Int): Direction {
+        var d = dir
+        val xSteps = ((xDeg / 90) % 4 + 4) % 4
+        repeat(xSteps) {
+            d = when (d) {
+                Direction.NORTH -> Direction.DOWN
+                Direction.DOWN -> Direction.SOUTH
+                Direction.SOUTH -> Direction.UP
+                Direction.UP -> Direction.NORTH
+                else -> d
+            }
+        }
+        val ySteps = ((yDeg / 90) % 4 + 4) % 4
+        repeat(ySteps) {
+            d = when (d) {
+                Direction.NORTH -> Direction.EAST
+                Direction.EAST -> Direction.SOUTH
+                Direction.SOUTH -> Direction.WEST
+                Direction.WEST -> Direction.NORTH
+                else -> d
+            }
+        }
+        return d
+    }
+
+    private fun isTintableLeaf(path: String): Boolean =
+        path.endsWith("_leaves") && path !in UNTINTED_LEAVES
 
     private fun modelIdToResource(ref: String): Identifier? {
         val pid = Identifier.tryParse(ref) ?: return null
@@ -319,6 +469,15 @@ class BlockPalette(
     }
 
     private companion object {
+        val UNTINTED_LEAVES = setOf(
+            "azalea_leaves",
+            "flowering_azalea_leaves",
+            "cherry_leaves",
+            "pale_oak_leaves",
+            "red_poplar_leaves",
+            "orange_poplar_leaves",
+            "yellow_poplar_leaves",
+        )
         val FACE_KEYS_DOWN = arrayOf("down", "bottom", "end", "all", "texture", "particle")
         val FACE_KEYS_UP = arrayOf("up", "top", "end", "all", "texture", "particle")
         val FACE_KEYS_NORTH = arrayOf("north", "front", "side", "wall", "all", "texture", "particle")

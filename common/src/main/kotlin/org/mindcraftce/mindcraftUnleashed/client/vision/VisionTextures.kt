@@ -17,6 +17,11 @@ class VisionTextures(private val client: Minecraft, private val scope: Coroutine
     private val cache = ConcurrentHashMap<Identifier, Optional<VisionTexture>>()
     private val pending = ConcurrentHashMap.newKeySet<Identifier>()
 
+    fun clear() {
+        cache.clear()
+        pending.clear()
+    }
+
     fun get(id: Identifier): VisionTexture? {
         cache[id]?.let { return it.orElse(null) }
         if (pending.add(id)) {

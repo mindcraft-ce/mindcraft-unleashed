@@ -10,6 +10,7 @@
     "ClientBootstrapMixin",
     "ClientItemInfoLoaderMixin",
     "ClientLevelMixin",
+    "ClientPacketListenerMixin",
     "CloudRendererMixin",
     "ConnectionMixin",
     "DataFixersMixin",
@@ -34,7 +35,8 @@
     "SpriteLoaderMixin",
     "TextureManagerMixin",
     "UtilMixin",
-    "ViewAreaMixin"
+    "ViewAreaMixin",
+    "WaitingForPlayerChunkMixin"
   ],
   "injectors": { "defaultRequire": 1 }
 }

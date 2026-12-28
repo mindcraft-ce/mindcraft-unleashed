@@ -70,10 +70,11 @@ class VisionService(private val agent: Agent) {
     }
 
     private fun releaseIdleCache() {
-        if (!cacheWarm) return
+        if (!cacheWarm || renderMutex.isLocked) return
         cacheWarm = false
         cache.clear()
-        blockPalette.clearTintedCache()
+        blockPalette.clearFaces()
+        textures.clear()
     }
 
     fun noteConsumed() {
@@ -112,8 +113,10 @@ class VisionService(private val agent: Agent) {
     suspend fun captureNow(maxAgeMs: Long): VisionFrame? {
         if (!cfg.enabled) return null
         if (agent.client.player == null || agent.client.level == null) return null
+        noteConsumed()
         fresh(maxAgeMs)?.let { return it }
         return renderMutex.withLock {
+            noteConsumed()
             fresh(maxAgeMs)?.let { return it }
             withContext(Dispatchers.Default) { renderFrame() }
         }

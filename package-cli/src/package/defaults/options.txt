@@ -6,7 +6,7 @@ simulationDistance:5
 maxFps:10
 enableVsync:false
 graphicsMode:0
-graphicsPreset:"fast"
+graphicsPreset:"custom"
 ao:false
 biomeBlendRadius:0
 mipmapLevels:0

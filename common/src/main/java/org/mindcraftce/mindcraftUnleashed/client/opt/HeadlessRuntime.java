@@ -7,7 +7,26 @@ package org.mindcraftce.mindcraftUnleashed.client.opt;
  * {@code -Dmindcraft.headless=true}.
  */
 public final class HeadlessRuntime {
-    private static final boolean HEADLESS = detect();
+    private static final String REASON;
+    private static final boolean HEADLESS;
+
+    static {
+        String override = System.getProperty("mindcraft.headless");
+        if (override != null && !override.isEmpty()) {
+            HEADLESS = Boolean.parseBoolean(override);
+            REASON = "system property mindcraft.headless=" + override;
+        } else if (hasRedirectionApi()) {
+            HEADLESS = true;
+            REASON = "HeadlessMc LWJGL RedirectionApi present";
+        } else if (Boolean.getBoolean("java.awt.headless")
+            && "HeadlessMc".equalsIgnoreCase(System.getProperty("minecraft.launcher.brand"))) {
+            HEADLESS = true;
+            REASON = "java.awt.headless with HeadlessMc launcher brand";
+        } else {
+            HEADLESS = false;
+            REASON = "GUI client";
+        }
+    }
 
     private HeadlessRuntime() {}
 
@@ -15,11 +34,11 @@ public final class HeadlessRuntime {
         return HEADLESS;
     }
 
-    private static boolean detect() {
-        String override = System.getProperty("mindcraft.headless");
-        if (override != null && !override.isEmpty()) {
-            return Boolean.parseBoolean(override);
-        }
+    public static String detectionReason() {
+        return REASON;
+    }
+
+    private static boolean hasRedirectionApi() {
         try {
             Class.forName(
                 "io.github.headlesshq.headlessmc.lwjgl.api.RedirectionApi",
@@ -28,9 +47,7 @@ public final class HeadlessRuntime {
             );
             return true;
         } catch (ClassNotFoundException ignored) {
-            // Fall through to launcher brand + AWT headless check.
+            return false;
         }
-        return Boolean.getBoolean("java.awt.headless")
-            && "HeadlessMc".equalsIgnoreCase(System.getProperty("minecraft.launcher.brand"));
     }
 }

@@ -1,6 +1,8 @@
 package org.mindcraftce.mindcraftUnleashed.mixin;
 
+import org.mindcraftce.mindcraftUnleashed.client.opt.HeadlessRuntime;
 import org.objectweb.asm.tree.ClassNode;
+import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
@@ -13,11 +15,17 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Registers version-gated mixins (compiled only for Minecraft versions that
- * ship the corresponding target classes) without duplicating mixins.json.
+ * Registers version-gated mixins and restricts headless-only mixins so normal
+ * GUI clients never apply rendering/audio/model bypass patches.
  */
 public final class MindcraftMixinPlugin implements IMixinConfigPlugin {
-    private static final String[] OPTIONAL_CLIENT_MIXINS = {
+    private static final Set<String> ALWAYS_APPLIED = Set.of(
+        "ConnectionMixin",
+        "DataFixersMixin",
+        "UtilMixin"
+    );
+
+    private static final String[] OPTIONAL_HEADLESS_MIXINS = {
         "PalettedTextureManagerMixin",
         "StagingBufferMixin"
     };
@@ -27,6 +35,11 @@ public final class MindcraftMixinPlugin implements IMixinConfigPlugin {
     @Override
     public void onLoad(String mixinPackage) {
         this.mixinPackagePath = mixinPackage.replace('.', '/');
+        LoggerFactory.getLogger("MindcraftOpt").info(
+            "Headless optimizations {} ({})",
+            HeadlessRuntime.isHeadless() ? "ENABLED" : "disabled",
+            HeadlessRuntime.detectionReason()
+        );
     }
 
     @Override
@@ -36,7 +49,8 @@ public final class MindcraftMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return true;
+        String simpleName = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        return ALWAYS_APPLIED.contains(simpleName) || HeadlessRuntime.isHeadless();
     }
 
     @Override
@@ -45,11 +59,12 @@ public final class MindcraftMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public List<String> getMixins() {
-        if (MixinEnvironment.getCurrentEnvironment().getSide() != MixinEnvironment.Side.CLIENT) {
+        if (MixinEnvironment.getCurrentEnvironment().getSide() != MixinEnvironment.Side.CLIENT
+            || !HeadlessRuntime.isHeadless()) {
             return List.of();
         }
-        List<String> extra = new ArrayList<>(OPTIONAL_CLIENT_MIXINS.length);
-        for (String name : OPTIONAL_CLIENT_MIXINS) {
+        List<String> extra = new ArrayList<>(OPTIONAL_HEADLESS_MIXINS.length);
+        for (String name : OPTIONAL_HEADLESS_MIXINS) {
             if (hasMixinClass(name)) {
                 extra.add(name);
             }

@@ -2,6 +2,12 @@ package org.mindcraftce.mindcraftUnleashed.client.vision
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart
 import net.minecraft.core.BlockPos
@@ -11,6 +17,8 @@ import net.minecraft.resources.Identifier
 import net.minecraft.util.RandomSource
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.state.BlockState
+import org.mindcraftce.mindcraftUnleashed.client.opt.HeadlessRuntime
+import org.mindcraftce.mindcraftUnleashed.core.LenientJson
 import java.io.ByteArrayInputStream
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -113,22 +121,27 @@ class BlockPalette(
 
     private fun resolveFaces(state: BlockState, tint: Int): Array<VisionTexture?> {
         val faces = arrayOfNulls<VisionTexture>(6)
-        runCatching {
-            val parts = ArrayList<BlockStateModelPart>()
-            client.modelManager.blockStateModelSet.get(state).collectParts(RandomSource.create(42L), parts)
-            for (dir in Direction.entries) {
-                val quad = parts.firstNotNullOfOrNull { it.getQuads(dir).firstOrNull() }
-                    ?: parts.firstNotNullOfOrNull { p ->
-                        runCatching { p.getQuads(null) }.getOrNull()?.firstOrNull { it.direction() == dir }
-                    }
-                    ?: continue
-                val info = quad.materialInfo()
-                val tex = textures.load(VisionTextures.spriteResource(info.sprite().contents().name())) ?: continue
-                faces[dir.ordinal] = if (info.isTinted) tinted(tex, tint) else tex
+        if (!HeadlessRuntime.isHeadless()) {
+            runCatching {
+                val parts = ArrayList<BlockStateModelPart>()
+                client.modelManager.blockStateModelSet.get(state).collectParts(RandomSource.create(42L), parts)
+                for (dir in Direction.entries) {
+                    val quad = parts.firstNotNullOfOrNull { it.getQuads(dir).firstOrNull() }
+                        ?: parts.firstNotNullOfOrNull { p ->
+                            runCatching { p.getQuads(null) }.getOrNull()?.firstOrNull { it.direction() == dir }
+                        }
+                        ?: continue
+                    val info = quad.materialInfo()
+                    val tex = textures.load(VisionTextures.spriteResource(info.sprite().contents().name())) ?: continue
+                    faces[dir.ordinal] = if (info.isTinted) tinted(tex, tint) else tex
+                }
             }
         }
+        val id = BuiltInRegistries.BLOCK.getKey(state.block)
         if (faces.any { it == null }) {
-            val id = BuiltInRegistries.BLOCK.getKey(state.block)
+            resolveFacesFromResources(id, tint, faces)
+        }
+        if (faces.any { it == null }) {
             fun guess(vararg suffixes: String): VisionTexture? = suffixes.firstNotNullOfOrNull {
                 textures.load(Identifier.fromNamespaceAndPath(id.namespace, "textures/block/${id.path}$it.png"))
             }
@@ -147,6 +160,85 @@ class BlockPalette(
             }
         }
         return faces
+    }
+
+    // reads blockstate + model json parent chains directly from ResourceManager (used in headless mode where ModelManager skips baking)
+    private fun resolveFacesFromResources(id: Identifier, tint: Int, faces: Array<VisionTexture?>) {
+        val rm = client.resourceManager
+        val stateJson = loadJson(rm, Identifier.fromNamespaceAndPath(id.namespace, "blockstates/${id.path}.json"))
+        val modelRef = stateJson?.let { firstBlockModelRef(it) } ?: "${id.namespace}:block/${id.path}"
+        val texMap = HashMap<String, String>()
+        var current: Identifier? = modelIdToResource(modelRef)
+        var depth = 0
+        while (current != null && depth++ < 16) {
+            val obj = loadJson(rm, current) ?: break
+            (obj["textures"] as? JsonObject)?.forEach { (k, v) ->
+                if (k !in texMap) (v as? JsonPrimitive)?.takeIf { it.isString }?.let { texMap[k] = it.content }
+            }
+            val parent = (obj["parent"] as? JsonPrimitive)?.contentOrNull ?: break
+            if (parent.startsWith("builtin/")) break
+            current = modelIdToResource(parent)
+        }
+        if (texMap.isEmpty()) return
+
+        val grassy = overrideColor(id.path) != null
+        for (dir in Direction.entries) {
+            if (faces[dir.ordinal] != null) continue
+            val keys = when (dir) {
+                Direction.DOWN -> FACE_KEYS_DOWN
+                Direction.UP -> FACE_KEYS_UP
+                Direction.NORTH -> FACE_KEYS_NORTH
+                Direction.SOUTH -> FACE_KEYS_SOUTH
+                Direction.WEST -> FACE_KEYS_WEST
+                Direction.EAST -> FACE_KEYS_EAST
+            }
+            val rawRef = keys.firstNotNullOfOrNull { texMap[it] } ?: continue
+            val resolved = resolveTexRef(rawRef, texMap) ?: continue
+            val tid = Identifier.tryParse(resolved) ?: continue
+            val tex = textures.load(Identifier.fromNamespaceAndPath(tid.namespace, "textures/${tid.path}.png")) ?: continue
+            val shouldTint = grassy && (dir == Direction.UP || id.path.endsWith("_leaves"))
+            faces[dir.ordinal] = if (shouldTint) tinted(tex, tint) else tex
+        }
+    }
+
+    private fun loadJson(rm: net.minecraft.server.packs.resources.ResourceManager, loc: Identifier): JsonObject? {
+        val res = rm.getResource(loc).orElse(null) ?: return null
+        val text = runCatching { res.open().use { it.readBytes().decodeToString() } }.getOrNull() ?: return null
+        return runCatching { LenientJson.parseToJsonElement(text).jsonObject }.getOrNull()
+    }
+
+    private fun firstBlockModelRef(root: JsonObject): String? {
+        val variants = root["variants"] as? JsonObject
+        if (variants != null) {
+            variants[""]?.let { extractModel(it) }?.let { return it }
+            for (v in variants.values) extractModel(v)?.let { return it }
+        }
+        val multipart = root["multipart"] as? JsonArray
+        if (multipart != null) {
+            for (part in multipart) {
+                val apply = (part as? JsonObject)?.get("apply") ?: continue
+                extractModel(apply)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun extractModel(el: JsonElement): String? = when (el) {
+        is JsonObject -> (el["model"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        is JsonArray -> el.firstNotNullOfOrNull { extractModel(it) }
+        else -> null
+    }
+
+    private fun modelIdToResource(ref: String): Identifier? {
+        val pid = Identifier.tryParse(ref) ?: return null
+        return Identifier.fromNamespaceAndPath(pid.namespace, "models/${pid.path}.json")
+    }
+
+    private fun resolveTexRef(ref: String, map: Map<String, String>): String? {
+        var v = ref
+        var guard = 0
+        while (v.startsWith("#") && guard++ < 8) v = map[v.substring(1)] ?: return null
+        return if (v.startsWith("#")) null else v
     }
 
     private fun tinted(tex: VisionTexture, tint: Int): VisionTexture = tintedTextures.getOrPut(tex to tint) {
@@ -220,5 +312,14 @@ class BlockPalette(
             return (((r / n).toInt()) shl 16) or (((g / n).toInt()) shl 8) or (b / n).toInt()
         }
         return null
+    }
+
+    private companion object {
+        val FACE_KEYS_DOWN = arrayOf("down", "bottom", "end", "all", "texture", "particle")
+        val FACE_KEYS_UP = arrayOf("up", "top", "end", "all", "texture", "particle")
+        val FACE_KEYS_NORTH = arrayOf("north", "front", "side", "wall", "all", "texture", "particle")
+        val FACE_KEYS_SOUTH = arrayOf("south", "back", "side", "wall", "all", "texture", "particle")
+        val FACE_KEYS_WEST = arrayOf("west", "side", "wall", "all", "texture", "particle")
+        val FACE_KEYS_EAST = arrayOf("east", "side", "wall", "all", "texture", "particle")
     }
 }

@@ -90,6 +90,8 @@ class Navigation(private val client: Minecraft) {
     @Volatile private var activeDeferred: CompletableDeferred<PathOutcome>? = null
     @Volatile private var activeCheck: (() -> Boolean)? = null
     @Volatile private var activeFailFast: (() -> PathResult?)? = null
+    @Volatile private var fallbackWalking: Boolean = false
+    @Volatile private var lastControlledMs: Long = -1L
 
     internal val hazardAborts = HazardAbortGuard()
 
@@ -162,6 +164,9 @@ class Navigation(private val client: Minecraft) {
         listenerRegistered = true
         b.gameEventHandler.registerEventListener(object : AbstractGameEventListener {
             override fun onTick(event: TickEvent) {
+                if (event.type == TickEvent.Type.IN) {
+                    isControllingMovement
+                }
                 val deferred = activeDeferred ?: return
                 try {
                     // travel has to move to count, mine/build/farm can stand still
@@ -588,6 +593,30 @@ class Navigation(private val client: Minecraft) {
     val isPathing: Boolean
         get() = try { _baritone?.pathingBehavior?.isPathing ?: false } catch (_: Exception) { false }
 
+    // true whenever Baritone is actively executing, calculating, replanning, or running any process (or fallback walk is active)
+    val isControllingMovement: Boolean
+        get() {
+            val active = activeDeferred != null || fallbackWalking || try {
+                val b = _baritone ?: return false
+                b.pathingBehavior.isPathing ||
+                    b.pathingBehavior.hasPath() ||
+                    b.pathingBehavior.inProgress.isPresent ||
+                    b.pathingControlManager.mostRecentInControl().map { it.isActive }.orElse(false) ||
+                    b.customGoalProcess.isActive ||
+                    b.mineProcess.isActive ||
+                    b.followProcess.isActive ||
+                    b.exploreProcess.isActive ||
+                    b.getToBlockProcess.isActive ||
+                    b.farmProcess.isActive ||
+                    b.builderProcess.isActive ||
+                    b.elytraProcess.isActive
+            } catch (_: Exception) { false }
+            if (active) lastControlledMs = System.currentTimeMillis()
+            return active
+        }
+
+    val lastMovementControlMs: Long get() = lastControlledMs
+
     fun getStatus(): PathStatus {
         val b = _baritone ?: return PathStatus(false, null, null, null)
         return try {
@@ -789,8 +818,11 @@ class Navigation(private val client: Minecraft) {
     private suspend fun fallbackWalk(target: BlockPos): PathResult {
         val player = client.player ?: return PathResult.NO_BARITONE
         val start = System.currentTimeMillis()
+        fallbackWalking = true
+        lastControlledMs = start
         try {
             while (System.currentTimeMillis() - start < 10_000 && player.blockPosition().distManhattan(target) > 2) {
+                lastControlledMs = System.currentTimeMillis()
                 onMainThread {
                     player.yRot = yawToward((target.x - player.blockPosition().x).toDouble(), (target.z - player.blockPosition().z).toDouble())
                     client.options.keyUp.isDown = true
@@ -799,6 +831,8 @@ class Navigation(private val client: Minecraft) {
                 delay(100)
             }
         } finally {
+            fallbackWalking = false
+            lastControlledMs = System.currentTimeMillis()
             cleanup { onMainThread { client.options.releaseMovementKeys() } }
         }
         return PathResult.NO_BARITONE

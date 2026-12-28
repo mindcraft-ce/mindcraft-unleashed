@@ -39,7 +39,7 @@ class IdleLook(private val agent: Agent) {
         val now = System.currentTimeMillis()
         if (player == null || !player.isAlive || client.level == null || client.currentScreen() != null ||
             !agent.config.behavior.idleLook || agent.actionManager.isBusy || agent.modeRunner.isRunning ||
-            agent.navigation.isPathing) {
+            agent.navigation.isControllingMovement) {
             idle(now)
             return
         }

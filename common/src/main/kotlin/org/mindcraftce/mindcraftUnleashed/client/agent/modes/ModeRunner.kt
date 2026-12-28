@@ -31,6 +31,7 @@ class ModeRunner(private val agent: Agent) {
     private val lastTriggeredMs = mutableMapOf<String, Long>()
 
     val isRunning: Boolean get() = activeJobs.values.any { it.isActive }
+    val isEscaping: Boolean get() = modes.any { it.isEscaping && activeJobs[it.name]?.isActive == true }
 
     init {
         modes.add(WaterSafetyMode())

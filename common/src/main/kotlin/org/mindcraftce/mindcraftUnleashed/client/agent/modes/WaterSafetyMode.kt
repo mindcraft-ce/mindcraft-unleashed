@@ -1,17 +1,29 @@
 package org.mindcraftce.mindcraftUnleashed.client.agent.modes
 
-import org.mindcraftce.mindcraftUnleashed.core.config.BehaviorConfig
 import kotlinx.coroutines.delay
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
 import org.mindcraftce.mindcraftUnleashed.client.cleanup
 import org.mindcraftce.mindcraftUnleashed.client.onMainThread
+import org.mindcraftce.mindcraftUnleashed.core.config.BehaviorConfig
 
-internal class StayAfloat(private val graceMs: Long = 1_000L) {
+internal class StayAfloat(
+    private val graceMs: Long = 1_000L,
+    private val postControlSettleMs: Long = DEFAULT_POST_CONTROL_SETTLE_MS,
+) {
     private var dryMs = -1L
 
     // null when done, otherwise if jump should be held
-    fun tick(inWater: Boolean, onGround: Boolean, pathing: Boolean, nowMs: Long): Boolean? {
-        if (pathing || onGround) return null
+    fun tick(
+        inWater: Boolean,
+        onGround: Boolean,
+        pathing: Boolean,
+        nowMs: Long,
+        drowning: Boolean = false,
+        lastControlledMs: Long = -1L,
+    ): Boolean? {
+        if (onGround) return null
+        if (pathing && !drowning) return null
+        if (!drowning && lastControlledMs >= 0L && nowMs - lastControlledMs < postControlSettleMs) return null
         if (inWater) {
             dryMs = -1L
             return true
@@ -21,7 +33,25 @@ internal class StayAfloat(private val graceMs: Long = 1_000L) {
     }
 
     companion object {
-        fun needed(inWater: Boolean, onGround: Boolean, pathing: Boolean) = inWater && !onGround && !pathing
+        const val DEFAULT_POST_CONTROL_SETTLE_MS = 600L
+
+        fun needed(
+            inWater: Boolean,
+            onGround: Boolean,
+            pathing: Boolean,
+            drowning: Boolean = false,
+            nowMs: Long = 0L,
+            lastControlledMs: Long = -1L,
+            postControlSettleMs: Long = DEFAULT_POST_CONTROL_SETTLE_MS,
+        ): Boolean {
+            if (!inWater || onGround) return false
+            if (pathing && !drowning) return false
+            if (!drowning && lastControlledMs >= 0L && nowMs - lastControlledMs < postControlSettleMs) return false
+            return true
+        }
+
+        fun isDrowning(underWater: Boolean, airSupply: Int, maxAirSupply: Int): Boolean =
+            underWater && maxAirSupply > 0 && airSupply <= maxAirSupply / 3
     }
 }
 
@@ -32,29 +62,69 @@ class WaterSafetyMode : Mode {
     override val survivalOnly = true
     override val cooldownMs = 2_000L
 
+    private companion object {
+        val MOVEMENT_ACTIONS = setOf("huntEntity", "flee", "kite")
+    }
+
+    private fun isMovementControlled(agent: Agent): Boolean =
+        agent.navigation.isControllingMovement ||
+            agent.modeRunner.isEscaping ||
+            agent.actionManager.currentAction in MOVEMENT_ACTIONS
+
+    private fun isEmergencyDrowning(agent: Agent): Boolean {
+        val player = agent.client.player ?: return false
+        return StayAfloat.isDrowning(player.isUnderWater, player.airSupply, player.maxAirSupply) &&
+            !agent.navigation.isPathing &&
+            !agent.modeRunner.isEscaping
+    }
+
     override fun shouldTrigger(agent: Agent): Boolean {
         val player = agent.client.player ?: return false
-        return StayAfloat.needed(player.isInWater, player.onGround(), agent.navigation.isPathing)
+        val controlled = isMovementControlled(agent)
+        return StayAfloat.needed(
+            inWater = player.isInWater,
+            onGround = player.onGround(),
+            pathing = controlled,
+            drowning = isEmergencyDrowning(agent),
+            nowMs = System.currentTimeMillis(),
+            lastControlledMs = agent.navigation.lastMovementControlMs,
+        )
     }
 
     override suspend fun execute(agent: Agent) {
         val player = agent.client.player ?: return
         val jump = agent.client.options.keyJump
         val afloat = StayAfloat()
-        var held = false
+        var holdingJump = false
         try {
             while (true) {
-                onMainThread {
-                    afloat.tick(player.isInWater, player.onGround(), agent.navigation.isPathing, System.currentTimeMillis())
-                        ?.also {
-                            jump.isDown = it
-                            held = true
-                        }
-                } ?: break
+                val keepGoing = onMainThread {
+                    val now = System.currentTimeMillis()
+                    val controlled = isMovementControlled(agent)
+                    val desired = afloat.tick(
+                        inWater = player.isInWater,
+                        onGround = player.onGround(),
+                        pathing = controlled,
+                        nowMs = now,
+                        drowning = isEmergencyDrowning(agent),
+                        lastControlledMs = agent.navigation.lastMovementControlMs,
+                    ) ?: return@onMainThread false
+
+                    if (desired) {
+                        jump.isDown = true
+                        holdingJump = true
+                    } else if (holdingJump) {
+                        // release once when surfacing without stomping other jump callers during dry grace
+                        jump.isDown = false
+                        holdingJump = false
+                    }
+                    true
+                }
+                if (!keepGoing) break
                 delay(50)
             }
         } finally {
-            if (held) cleanup { onMainThread { jump.isDown = false } }
+            if (holdingJump) cleanup { onMainThread { jump.isDown = false } }
         }
     }
 }

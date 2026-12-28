@@ -228,7 +228,7 @@ class DangerAvoidanceMode : Mode {
     private fun lavaAhead(agent: Agent): Boolean {
         val player = agent.client.player ?: return false
         val world = agent.client.level ?: return false
-        if (agent.navigation.isPathing) return false
+        if (agent.navigation.isControllingMovement) return false
         val v = player.deltaMovement
         if (v.x * v.x + v.z * v.z < MOVING_SQ) return false
         val cell = Hazards.cellAhead(player.x, player.blockPosition().y, player.z, v.x, v.z) ?: return false

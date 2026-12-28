@@ -78,8 +78,22 @@ class InventoryOps(private val client: Minecraft) {
         var aborted = false
         try {
             if (slot >= 9) {
-                selectInHotbar(slot, swapTarget)
-                swapped = true
+                val ok = onMainThread {
+                    val gm = client.gameMode ?: return@onMainThread false
+                    closeOtherMenu()
+                    gm.handleContainerInput(
+                        player.inventoryMenu.containerId,
+                        playerHandlerSlot(slot),
+                        swapTarget,
+                        ContainerInput.SWAP,
+                        player
+                    )
+                    swapped = true
+                    player.inventory.selectedSlot = swapTarget
+                    true
+                }
+                if (!ok) return false
+                delay(50)
             } else {
                 selectInHotbar(slot)
             }
@@ -148,6 +162,67 @@ class InventoryOps(private val client: Minecraft) {
     }
 
     suspend fun equipToOffhand(itemId: Identifier): Boolean = equipToSlot(itemId, EquipmentSlot.OFFHAND)
+
+    suspend fun <T> withTemporaryItem(
+        itemId: Identifier,
+        requireInventoryMenu: Boolean = false,
+        block: suspend () -> T,
+    ): T? {
+        val player = client.player ?: return null
+        var previous = 0
+        var slot = -1
+        var swapTarget = -1
+        var swapped = false
+        var selected = false
+        try {
+            val ready = onMainThread {
+                if (requireInventoryMenu && player.containerMenu !== player.inventoryMenu) return@onMainThread false
+                val found = findItem(itemId) ?: return@onMainThread false
+                slot = found
+                previous = player.inventory.selectedSlot
+                if (found >= 9) {
+                    val gm = client.gameMode ?: return@onMainThread false
+                    if (!requireInventoryMenu) closeOtherMenu()
+                    val weaponSlot = findBestWeaponSlot() ?: -1
+                    swapTarget = tempHotbarSlot(avoidSlot = weaponSlot)
+                    gm.handleContainerInput(
+                        player.inventoryMenu.containerId,
+                        playerHandlerSlot(found),
+                        swapTarget,
+                        ContainerInput.SWAP,
+                        player
+                    )
+                    swapped = true
+                    player.inventory.selectedSlot = swapTarget
+                } else {
+                    player.inventory.selectedSlot = found
+                }
+                selected = true
+                true
+            }
+            if (!ready) return null
+            delay(50)
+            if (onMainThread { player.mainHandItem.itemId != itemId }) return null
+            return block()
+        } finally {
+            if (selected || swapped) {
+                cleanup {
+                    onMainThread {
+                        if (swapped && player.containerMenu === player.inventoryMenu) {
+                            client.gameMode?.handleContainerInput(
+                                player.inventoryMenu.containerId,
+                                playerHandlerSlot(slot),
+                                swapTarget,
+                                ContainerInput.SWAP,
+                                player
+                            )
+                        }
+                        if (selected) player.inventory.selectedSlot = previous
+                    }
+                }
+            }
+        }
+    }
 
     suspend fun selectInHotbar(slot: Int, hotbarSlot: Int = 0): Boolean {
         val player = client.player ?: return false

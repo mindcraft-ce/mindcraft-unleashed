@@ -50,6 +50,10 @@ class BlockPalette(
     private val faceWorkerRunning = AtomicBoolean(false)
     private val tintedTextures = ConcurrentHashMap<Pair<VisionTexture, Int>, VisionTexture>()
 
+    fun clearTintedCache() {
+        tintedTextures.clear()
+    }
+
     fun clearFaces() {
         faceQueue.clear()
         tintedTextures.clear()
@@ -183,13 +187,14 @@ class BlockPalette(
             ?: listOf(ModelVariant("${id.namespace}:block/${id.path}"))
 
         for (variant in variants) {
-            applyModelVariant(rm, variant, id, tint, faces)
+            applyModelVariant(rm, state, variant, id, tint, faces)
             if (faces.none { it == null }) break
         }
     }
 
     private fun applyModelVariant(
         rm: net.minecraft.server.packs.resources.ResourceManager,
+        state: BlockState,
         variant: ModelVariant,
         id: Identifier,
         tint: Int,
@@ -202,7 +207,14 @@ class BlockPalette(
         while (current != null && depth++ < 16) {
             val obj = loadJson(rm, current) ?: break
             (obj["textures"] as? JsonObject)?.forEach { (k, v) ->
-                if (k !in texMap) (v as? JsonPrimitive)?.takeIf { it.isString }?.let { texMap[k] = it.content }
+                if (k !in texMap) {
+                    val texVal = when (v) {
+                        is JsonPrimitive -> if (v.isString) v.content else null
+                        is JsonObject -> (v["sprite"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        else -> null
+                    }
+                    if (texVal != null) texMap[k] = texVal
+                }
             }
             if (elements == null) {
                 elements = obj["elements"] as? JsonArray
@@ -225,7 +237,10 @@ class BlockPalette(
                     val resolved = resolveTexRef(rawRef, texMap) ?: continue
                     val tid = Identifier.tryParse(resolved) ?: continue
                     val tex = textures.load(Identifier.fromNamespaceAndPath(tid.namespace, "textures/${tid.path}.png")) ?: continue
-                    val hasTint = faceObj["tintindex"] != null
+                    val tintIdx = (faceObj["tintindex"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                    val hasTint = tintIdx != null && tintIdx >= 0 && runCatching {
+                        client.blockColors.getTintSource(state, tintIdx) != null
+                    }.getOrDefault(false)
                     faces[worldDir.ordinal] = if (hasTint) tinted(tex, tint) else tex
                 }
             }
@@ -414,7 +429,7 @@ class BlockPalette(
     // fixed colors for grayscale biome-tinted blocks since raw texture average would be gray
     private fun overrideColor(path: String): Int? = when {
         path == "grass_block" -> 0x5FA33E
-        path.endsWith("_leaves") -> 0x3E6F26
+        isTintableLeaf(path) -> 0x3E6F26
         path == "water" -> 0x3F76E4
         else -> null
     }

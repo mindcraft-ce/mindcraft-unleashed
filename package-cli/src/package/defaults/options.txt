@@ -6,6 +6,14 @@ simulationDistance:5
 maxFps:10
 enableVsync:false
 graphicsMode:0
+graphicsPreset:"fast"
+ao:false
+biomeBlendRadius:0
+mipmapLevels:0
+maxAnisotropyBit:0
+textureFiltering:0
+vignette:false
+entityDistanceScaling:0.5
 renderClouds:"false"
 particles:2
 entityShadows:false

@@ -62,6 +62,9 @@ class Launch(val command: List<String>, val env: Map<String, String>, val api: B
             val env = mapOf(
                 "MINDCRAFT_LIBRARY" to layout.library.toString(),
                 AndyOAuth.ENV_AUTH_FILE to layout.andyAuthFile.toString(),
+                // cap glibc malloc arenas and trim unused heap so headless JVMs don't hold hundreds of MB in native arenas
+                "MALLOC_ARENA_MAX" to "2",
+                "MALLOC_TRIM_THRESHOLD_" to "131072",
             ) + vars + loopbackHost(vars) + hmc.botEnv(bot)
             return Launch(hmc.command(*hmcArgs(meta.name, meta.offline).toTypedArray()), env, api, warnings)
         }
@@ -130,16 +133,20 @@ class Launch(val command: List<String>, val env: Map<String, String>, val api: B
             record.writeText(wanted.keys.sorted().joinToString("\n", postfix = "\n"))
         }
 
-        // scales the initial heap so small -Xmx never fails with Xms > Xmx under zgc
+        // keep initial heap small and uncommit aggressively; SerialGC saves ~45 MB of GC metadata up to 2G
         fun vmArgs(memory: String): String {
             val mb = memoryMb(memory)
             val xms = when {
-                mb == null -> "512M"
-                mb <= 256 -> "${mb}M"
-                mb <= 1024 -> "256M"
-                else -> "512M"
+                mb == null -> "64M"
+                mb < 64 -> "${mb}M"
+                else -> "64M"
             }
-            return "-Xms$xms -Xmx$memory -XX:+UseCompactObjectHeaders -XX:+UseStringDeduplication -XX:+UseZGC"
+            val gc = if (mb != null && mb > 2048) {
+                "-XX:+UseG1GC -XX:G1PeriodicGCInterval=15000 -XX:G1ReservePercent=5 -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1"
+            } else {
+                "-XX:+UseSerialGC -XX:NewRatio=4"
+            }
+            return "-Xms$xms -Xmx$memory $gc -XX:+UseCompactObjectHeaders -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:CICompilerCount=2"
         }
 
         fun memoryMb(m: String): Int? {

@@ -560,9 +560,10 @@ class WebTest {
         assertTrue(e.layout.bot("on1").meta().offline)
         assertTrue("on1" in e.hmc.offline)
 
-        assertTrue(Launch.vmArgs("768M").contains("-Xms256M -Xmx768M"))
-        assertTrue(Launch.vmArgs("2048M").contains("-Xms512M -Xmx2048M"))
-        assertTrue(Launch.vmArgs("200M").contains("-Xms200M -Xmx200M"))
+        assertTrue(Launch.vmArgs("768M").contains("-Xms64M -Xmx768M -XX:+UseSerialGC"))
+        assertTrue(Launch.vmArgs("2048M").contains("-Xms64M -Xmx2048M -XX:+UseSerialGC"))
+        assertTrue(Launch.vmArgs("4G").contains("-Xms64M -Xmx4G -XX:+UseG1GC"))
+        assertTrue(Launch.vmArgs("48M").contains("-Xms48M -Xmx48M -XX:+UseSerialGC"))
         if (Files.isDirectory(Path.of("/proc"))) {
             val rss = Processes.treeRssMb(ProcessHandle.current().pid())
             assertNotNull(rss)

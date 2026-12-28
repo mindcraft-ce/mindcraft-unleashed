@@ -203,7 +203,14 @@ object Processes {
             windows -> javaBin.resolve("java.exe")
             else -> javaBin.resolve("java")
         }
-        val cmd = listOf(java.toString(), "-Xmx128m", "-Dmindcraft.home=${layout.home}", "-cp", System.getProperty("java.class.path"), MAIN) + args
+        val cmd = listOf(
+            java.toString(),
+            "-Xms8m", "-Xmx64m",
+            "-XX:+UseSerialGC", "-XX:+UseCompactObjectHeaders", "-XX:CICompilerCount=2",
+            "-Dmindcraft.home=${layout.home}",
+            "-cp", System.getProperty("java.class.path"),
+            MAIN,
+        ) + args
         val setsid = listOf("/usr/bin/setsid", "/bin/setsid").map(::File).firstOrNull { it.canExecute() }
         return if (detached && !windows && setsid != null) listOf(setsid.path) + cmd else cmd
     }

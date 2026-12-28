@@ -6,6 +6,7 @@ import net.minecraft.client.gui.screens.ChatScreen
 import org.mindcraftce.mindcraftUnleashed.client.compat.currentScreen
 import org.mindcraftce.mindcraftUnleashed.client.compat.isHudHidden
 import org.mindcraftce.mindcraftUnleashed.client.hud.modules.*
+import org.mindcraftce.mindcraftUnleashed.client.opt.HeadlessRuntime
 import org.mindcraftce.mindcraftUnleashed.client.platform.ClientHooks
 
 object HudManager {
@@ -26,13 +27,13 @@ object HudManager {
     private const val GAP = 4
 
     fun register() {
-        if (registered) return
+        if (registered || HeadlessRuntime.isHeadless()) return
         registered = true
         feed.subscribe()
     }
 
     internal fun render(ctx: GuiGraphicsExtractor) {
-        if (!visible) return
+        if (!visible || HeadlessRuntime.isHeadless()) return
         val client = Minecraft.getInstance()
         if (client.isHudHidden()) return
         val agent = ClientHooks.agent ?: return

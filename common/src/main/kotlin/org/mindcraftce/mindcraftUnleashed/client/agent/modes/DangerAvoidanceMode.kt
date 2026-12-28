@@ -33,9 +33,9 @@ class DangerAvoidanceMode : Mode {
     @Volatile private var escaping = false
     override val isEscaping: Boolean get() = escaping
 
-    private var lastProximityMs = 0L
-    private var lastLavaAheadMs = 0L
-    private var lastLowHealthMs = 0L
+    @Volatile private var lastProximityMs = 0L
+    @Volatile private var lastLavaAheadMs = 0L
+    @Volatile private var lastLowHealthMs = 0L
 
     private companion object {
         const val MOVING_SQ = 0.01 * 0.01
@@ -64,6 +64,7 @@ class DangerAvoidanceMode : Mode {
 
     override fun shouldTrigger(agent: Agent): Boolean {
         val player = agent.client.player ?: return false
+        if (player.isDeadOrDying || player.health <= 0f) return false
         val now = System.currentTimeMillis()
         if (isUrgentCondition(agent)) return true
         if (lavaAhead(agent) && now - lastLavaAheadMs >= LAVA_AHEAD_COOLDOWN_MS) return true
@@ -77,13 +78,15 @@ class DangerAvoidanceMode : Mode {
 
     override suspend fun execute(agent: Agent) {
         val player = agent.client.player ?: return
+        if (onMainThread { player.isDeadOrDying || player.health <= 0f }) return
 
         if (onMainThread { isUrgentCondition(agent) }) {
             handleBurnEmergency(agent)
             return
         }
 
-        if (onMainThread { lavaAhead(agent) }) {
+        val now = System.currentTimeMillis()
+        if (now - lastLavaAheadMs >= LAVA_AHEAD_COOLDOWN_MS && onMainThread { lavaAhead(agent) }) {
             lastLavaAheadMs = System.currentTimeMillis()
             val pos = onMainThread { player.blockPosition() }
             onMainThread { agent.client.options.releaseMovementKeys() }
@@ -91,7 +94,9 @@ class DangerAvoidanceMode : Mode {
             return
         }
 
-        val adjacentLava = onMainThread { findAdjacentLava(agent, player.blockPosition()) }
+        val adjacentLava = if (now - lastProximityMs >= PROXIMITY_COOLDOWN_MS) {
+            onMainThread { findAdjacentLava(agent, player.blockPosition()) }
+        } else null
         if (adjacentLava != null) {
             lastProximityMs = System.currentTimeMillis()
             escaping = true
@@ -114,8 +119,9 @@ class DangerAvoidanceMode : Mode {
             return
         }
 
-        if (onMainThread { player.health <= 8.0f && ShelterTool.nearestHostile(agent, HOSTILE_CLEARANCE) == null }) {
-            val target = retreatTarget(agent) ?: return
+        if (now - lastLowHealthMs >= agent.config.behavior.modeCooldownMs &&
+            onMainThread { !player.isDeadOrDying && player.health > 0f && player.health <= 8.0f && ShelterTool.nearestHostile(agent, HOSTILE_CLEARANCE) == null }) {
+            val target = onMainThread { retreatTarget(agent) } ?: return
             lastLowHealthMs = System.currentTimeMillis()
             escaping = true
             try {
@@ -181,24 +187,20 @@ class DangerAvoidanceMode : Mode {
     }
 
     private suspend fun tryWaterDouse(agent: Agent) {
-        val player = agent.client.player ?: return
-        val world = agent.client.level ?: return
-        val slot = onMainThread {
-            (0..8).firstOrNull { player.inventory.getItem(it).let { s -> !s.isEmpty && s.itemId == WATER_BUCKET } }
-                ?: agent.inventoryOps.findItem(WATER_BUCKET)
-        } ?: return
-
         val douse = onMainThread {
+            val player = agent.client.player ?: return@onMainThread null
+            val world = agent.client.level ?: return@onMainThread null
+            if (agent.inventoryOps.findItem(WATER_BUCKET) == null) return@onMainThread null
             Hazards.waterDouseAim(player.blockPosition(), solid = { Hazards.isSolid(world, it) })
         } ?: return
 
-        val previousSlot = onMainThread { player.inventory.selectedSlot }
-        try {
-            if (!agent.inventoryOps.selectInHotbar(slot)) return
+        agent.inventoryOps.withTemporaryItem(WATER_BUCKET) {
             agent.blockInteraction.useHeldItemLookingAt(douse.aim)
             awaitUntil(700, 50) {
-                val p = agent.client.player ?: return@awaitUntil true
-                !p.isOnFire || p.isInWater
+                onMainThread {
+                    val p = agent.client.player ?: return@onMainThread true
+                    !p.isOnFire || p.isInWater
+                }
             }
             val shouldScoop = onMainThread {
                 val p = agent.client.player ?: return@onMainThread false
@@ -209,10 +211,8 @@ class DangerAvoidanceMode : Mode {
             }
             if (shouldScoop) {
                 agent.blockInteraction.useHeldItemLookingAt(Vec3.atCenterOf(douse.waterCell))
-                awaitUntil(400, 50) { agent.client.player?.mainHandItem?.itemId == WATER_BUCKET }
+                awaitUntil(400, 50) { onMainThread { agent.client.player?.mainHandItem?.itemId == WATER_BUCKET } }
             }
-        } finally {
-            cleanup { onMainThread { agent.client.player?.inventory?.selectedSlot = previousSlot } }
         }
     }
 
@@ -236,13 +236,15 @@ class DangerAvoidanceMode : Mode {
     }
 
     private fun retreatTarget(agent: Agent): BlockPos? {
+        val here = agent.client.player?.blockPosition() ?: return null
         val dim = agent.currentDimension()
-        agent.memoryBank.world.home()?.takeIf { it.pos.dimension == dim }?.pos?.let { return BlockPos(it.x, it.y, it.z) }
-        agent.memoryBank.recallInDimension("home", dim)?.let { return it }
-        if (!agent.navigation.isAvailable) return null
-        val wp = agent.navigation.getWaypoints().find { it.name.equals("home", ignoreCase = true) } ?: return null
-        val loc = wp.location
-        return BlockPos(loc.x, loc.y, loc.z)
+        val candidate = agent.memoryBank.world.home()?.takeIf { it.pos.dimension == dim }?.pos?.let { BlockPos(it.x, it.y, it.z) }
+            ?: agent.memoryBank.recallInDimension("home", dim)
+            ?: if (agent.navigation.isAvailable) {
+                agent.navigation.getWaypoints().find { it.name.equals("home", ignoreCase = true) }?.location
+                    ?.let { BlockPos(it.x, it.y, it.z) }
+            } else null
+        return candidate?.takeIf { it.distSqr(here) in 25.0..(64.0 * 64.0) }
     }
 
     private suspend fun retreatFromDanger(
@@ -287,7 +289,7 @@ class DangerAvoidanceMode : Mode {
             agent.navigation.goTo(plan.target, 5_000)
         }
         if (plan.extinguishInWater) {
-            awaitUntil(1_000, 100) { agent.client.player?.isOnFire != true }
+            awaitUntil(1_000, 100) { onMainThread { agent.client.player?.isOnFire != true } }
         }
     }
 

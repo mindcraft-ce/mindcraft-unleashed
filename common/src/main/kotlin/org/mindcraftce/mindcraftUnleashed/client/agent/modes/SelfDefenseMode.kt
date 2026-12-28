@@ -216,8 +216,9 @@ class SelfDefenseMode : Mode {
         return ThreatScan(near, seen, response)
     }
 
-    private fun safeSpot(agent: Agent, here: BlockPos, fleeVec: Pair<Double, Double>?): BlockPos? =
-        SAFE_SPOTS.mapNotNull { agent.memoryBank.recall(it) }
+    private fun safeSpot(agent: Agent, here: BlockPos, fleeVec: Pair<Double, Double>?): BlockPos? {
+        val dim = agent.currentDimension()
+        return SAFE_SPOTS.mapNotNull { agent.memoryBank.recallInDimension(it, dim) }
             .filter { pos ->
                 val distSq = pos.distSqr(here)
                 if (distSq < 16.0 || distSq > SAFE_SPOT_RANGE_SQ) return@filter false
@@ -225,4 +226,5 @@ class SelfDefenseMode : Mode {
                 else Threats.safeSpotAligned((pos.x - here.x).toDouble(), (pos.z - here.z).toDouble(), fleeVec.first, fleeVec.second)
             }
             .minByOrNull { it.distSqr(here) }
+    }
 }

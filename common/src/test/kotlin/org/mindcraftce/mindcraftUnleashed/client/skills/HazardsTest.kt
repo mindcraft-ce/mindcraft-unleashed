@@ -36,6 +36,9 @@ class HazardsTest {
         assertTrue(Hazards.unsafeStep(next, { it == next }, ground))
         assertTrue(Hazards.unsafeStep(next, noLava) { it.y < 60 })
         assertFalse(Hazards.unsafeStep(next, noLava) { it.y < 62 })
+        // 2-block and 3-block drops into lava must be flagged even though the drop distance itself is safe
+        assertTrue(Hazards.unsafeStep(next, { it == BlockPos(1, 62, 0) }, { it.y < 62 }))
+        assertTrue(Hazards.unsafeStep(next, { it == BlockPos(1, 61, 0) }, { it.y < 61 }))
     }
 
     @Test

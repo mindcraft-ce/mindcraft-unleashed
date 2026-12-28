@@ -33,7 +33,8 @@ class DeathWatcher(private val agent: Agent) {
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     private var wasDead = false
-    private var respawning = false
+    @Volatile private var respawning = false
+    @Volatile private var deathJob: kotlinx.coroutines.Job? = null
 
     // snapshot while alive, server clears the inventory before the client sees the death
     @Volatile private var aliveInventory: Map<String, Int> = emptyMap()
@@ -67,13 +68,13 @@ class DeathWatcher(private val agent: Agent) {
                     inventory = aliveInventory,
                     recovering = recovery?.takeIf { it.inFlight() }?.death,
                 )
-                scope.launch { handleDeath(death) }
+                deathJob = scope.launch { handleDeath(death) }
             }
             !dead -> {
                 wasDead = false
                 if (++snapshotTicks >= 10) {
                     snapshotTicks = 0
-                    aliveInventory = InventorySnapshot.takeByPath(player)
+                    aliveInventory = InventorySnapshot.takeByPath(player, includeEquipment = true)
                 }
             }
         }
@@ -93,9 +94,10 @@ class DeathWatcher(private val agent: Agent) {
     private suspend fun handleDeath(death: PendingDeath) {
         try {
             agent.actionManager.interrupt()
+            agent.modeRunner.reset()
 
             val parsed = awaitCause(death.at)
-            val players = client.level?.players()?.map { it.name.string }?.toSet().orEmpty()
+            val players = onMainThread { client.level?.players()?.map { it.name.string }?.toSet().orEmpty() }
             val where = "(${death.x}, ${death.y}, ${death.z})"
             BrainEventBus.emit("death", mapOf(
                 "cause" to parsed.cause,
@@ -120,19 +122,25 @@ class DeathWatcher(private val agent: Agent) {
                 return
             }
 
-            awaitUntil(5_000) { client.currentScreen() is DeathScreen || client.player?.isDeadOrDying != false }
+            awaitUntil(5_000) {
+                onMainThread {
+                    client.currentScreen() is DeathScreen || client.player == null || !client.player!!.isDeadOrDying
+                }
+            }
             onMainThread {
                 client.player?.respawn()
                 if (client.currentScreen() is DeathScreen) client.showScreen(null)
             }
 
             val alive = awaitUntil(20_000) {
-                val p = client.player
-                p != null && !p.isDeadOrDying && p.health > 0f
+                onMainThread {
+                    val p = client.player
+                    p != null && !p.isDeadOrDying && p.health > 0f
+                }
             }
             delay(1_500) // let spawn load
 
-            val now = client.player?.let { InventorySnapshot.takeByPath(it) }.orEmpty()
+            val now = onMainThread { client.player?.let { InventorySnapshot.takeByPath(it, includeEquipment = true) }.orEmpty() }
             val lost = death.inventory.mapValues { (item, n) -> n - (now[item] ?: 0) }.filterValues { it > 0 }
             val record = record(death, parsed, players, lost)
             val earlier = agent.memoryBank.recentDeaths()
@@ -145,6 +153,8 @@ class DeathWatcher(private val agent: Agent) {
                 return
             }
             applyRecoveryPolicy(record, earlier, death.recovering)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Respawn handling failed: ${e.message}")
         } finally {
@@ -152,10 +162,14 @@ class DeathWatcher(private val agent: Agent) {
         }
     }
 
-    private fun applyRecoveryPolicy(record: DeathRecord, earlier: List<DeathRecord>, recovering: DeathRecord?) {
-        val player = client.player ?: return
-        val here = player.blockPosition()
-        val respawnDim = WorldPos.normalizeDimension(client.level?.dimension()?.identifier()?.path)
+    private suspend fun applyRecoveryPolicy(record: DeathRecord, earlier: List<DeathRecord>, recovering: DeathRecord?) {
+        val snap = onMainThread {
+            val player = client.player ?: return@onMainThread null
+            val here = player.blockPosition()
+            val respawnDim = WorldPos.normalizeDimension(client.level?.dimension()?.identifier()?.path)
+            Triple(here, respawnDim, agent.worldReader.getTimeOfDay())
+        } ?: return
+        val (here, respawnDim, timeOfDay) = snap
         val respawnWorldPos = WorldPos(here.x, here.y, here.z, respawnDim)
         var brokenBedNote = ""
         agent.memoryBank.world.respawnAnchor()?.let { anchor ->
@@ -169,7 +183,7 @@ class DeathWatcher(private val agent: Agent) {
             record, earlier, recovering, System.currentTimeMillis(),
             respawn = Triple(here.x, here.y, here.z),
             respawnDimension = respawnDim,
-            isDay = RecoveryPolicy.isDay(agent.worldReader.getTimeOfDay()),
+            isDay = RecoveryPolicy.isDay(timeOfDay),
         )
         val where = "(${record.x}, ${record.y}, ${record.z})"
         val lost = DeathRecord.formatItems(record.itemsLost)
@@ -247,7 +261,7 @@ class DeathWatcher(private val agent: Agent) {
         awaitUntil(CAUSE_WINDOW_MS, intervalMs = 100) { fresh() != null }
         fresh()?.let { return it }
         onMainThread { deathScreenCause() }?.let { return it }
-        val tracker = runCatching { client.player?.combatTracker?.deathMessage?.string?.trim() }.getOrNull()
+        val tracker = onMainThread { runCatching { client.player?.combatTracker?.deathMessage?.string?.trim() }.getOrNull() }
         return ParsedDeath(tracker?.takeIf { it.isNotBlank() } ?: "unknown cause")
     }
 
@@ -272,6 +286,9 @@ class DeathWatcher(private val agent: Agent) {
     private fun selfNames(): Set<String> = setOfNotNull(client.user.name, client.player?.name?.string)
 
     fun reset() {
+        deathJob?.cancel()
+        deathJob = null
+        respawning = false
         lastOwnDeath = null
         recovery = null
     }

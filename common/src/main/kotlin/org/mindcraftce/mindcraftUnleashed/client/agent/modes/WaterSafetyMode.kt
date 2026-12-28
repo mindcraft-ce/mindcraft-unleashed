@@ -99,16 +99,33 @@ class WaterSafetyMode : Mode {
         try {
             while (true) {
                 val keepGoing = onMainThread {
+                    val current = agent.client.player
+                    if (current == null || current !== player || current.isRemoved || current.isDeadOrDying) {
+                        if (holdingJump) {
+                            jump.isDown = false
+                            holdingJump = false
+                        }
+                        return@onMainThread false
+                    }
                     val now = System.currentTimeMillis()
                     val controlled = isMovementControlled(agent)
                     val desired = afloat.tick(
-                        inWater = player.isInWater,
-                        onGround = player.onGround(),
+                        inWater = current.isInWater,
+                        onGround = current.onGround(),
                         pathing = controlled,
                         nowMs = now,
                         drowning = isEmergencyDrowning(agent),
                         lastControlledMs = agent.navigation.lastMovementControlMs,
-                    ) ?: return@onMainThread false
+                    )
+                    if (desired == null) {
+                        if (holdingJump) {
+                            val manualTakeover = agent.modeRunner.isEscaping ||
+                                agent.actionManager.currentAction in MOVEMENT_ACTIONS
+                            if (!manualTakeover) jump.isDown = false
+                            holdingJump = false
+                        }
+                        return@onMainThread false
+                    }
 
                     if (desired) {
                         jump.isDown = true

@@ -46,7 +46,7 @@ class TorchPlaceMode : Mode {
             lightLevel = agent.worldReader.getLightLevel(pos),
             posIsAir = world.getBlockState(pos).isAir,
             hasFloorOrWallSupport = hasTorchSupport(world, pos),
-            hasTorch = agent.inventoryOps.countItem(TORCH) > 0,
+            hasTorch = agent.inventoryOps.findItem(TORCH) != null,
             inventoryMenuOpen = player.containerMenu === player.inventoryMenu,
             navigationControlling = agent.navigation.isControllingMovement,
         )

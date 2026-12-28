@@ -7,6 +7,7 @@ import net.minecraft.world.entity.Entity
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.phys.EntityHitResult
 import org.mindcraftce.mindcraftUnleashed.client.awaitUntil
+import org.mindcraftce.mindcraftUnleashed.client.cleanup
 import org.mindcraftce.mindcraftUnleashed.client.compat.swingMainHand
 import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 
@@ -37,12 +38,12 @@ class EntityInteraction(
     suspend fun interactAndAwait(entity: Entity, timeoutMs: Long = 3000): AbstractContainerMenu? {
         val player = client.player ?: return null
         if (!approach(entity)) return null
-        val playerHandler = player.inventoryMenu
+        val playerHandler = onMainThread { player.inventoryMenu }
         interact(entity)
-        awaitUntil(timeoutMs) { player.containerMenu !== playerHandler }
-        val menu = player.containerMenu.takeIf { it !== playerHandler } ?: return null
+        awaitUntil(timeoutMs) { onMainThread { player.containerMenu !== playerHandler } }
+        val menu = onMainThread { player.containerMenu.takeIf { it !== playerHandler } } ?: return null
         // slots come in a later packet (stateId stays 0 till synced)
-        awaitUntil(1_500) { menu.stateId != 0 }
+        awaitUntil(1_500) { onMainThread { menu.stateId != 0 } }
         return menu
     }
 
@@ -61,7 +62,7 @@ class EntityInteraction(
             onMainThread { client.options.keyShift.isDown = true }
             delay(150)
         } finally {
-            onMainThread { client.options.keyShift.isDown = false }
+            cleanup { onMainThread { client.options.keyShift.isDown = false } }
         }
         delay(100)
         return !player.isPassenger()

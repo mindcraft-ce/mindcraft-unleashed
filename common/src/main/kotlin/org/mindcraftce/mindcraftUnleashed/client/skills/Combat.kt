@@ -200,14 +200,28 @@ class Combat(
                         Threats.Response.Ignore -> {}
                     }
                 }
-                if (snap.health <= FoodPolicy.CRITICAL_HEALTH && inventoryOps.hasGoldenApple()) {
-                    onMainThread { client.options.releaseMovementKeys() }
+                if (snap.health <= FoodPolicy.CRITICAL_HEALTH && onMainThread { inventoryOps.hasGoldenApple() }) {
+                    if (usedBaritone) {
+                        cancelOwnedBaritone()
+                        usedBaritone = false
+                    }
+                    onMainThread {
+                        client.options.keyUse.isDown = false
+                        client.options.releaseMovementKeys()
+                    }
                     inventoryOps.eatOnce()
                     inventoryOps.equipBestWeapon()
                     continue
                 }
-                if (snap.health < 13f && snap.foodLevel < FoodPolicy.REGEN_MIN && snap.feetDist > 6.5 && inventoryOps.findFood() != null) {
-                    onMainThread { client.options.releaseMovementKeys() }
+                if (snap.health < 13f && snap.foodLevel < FoodPolicy.REGEN_MIN && snap.feetDist > 6.5 && onMainThread { inventoryOps.findFood() != null }) {
+                    if (usedBaritone) {
+                        cancelOwnedBaritone()
+                        usedBaritone = false
+                    }
+                    onMainThread {
+                        client.options.keyUse.isDown = false
+                        client.options.releaseMovementKeys()
+                    }
                     inventoryOps.eatOnce { target.distanceToSqr(player) <= 20.0 }
                     inventoryOps.equipBestWeapon()
                     continue
@@ -269,6 +283,10 @@ class Combat(
     private suspend fun fightCreeper(creeper: Creeper): String {
         val player = client.player ?: return "Not connected"
         cancelOwnedBaritone()
+        onMainThread {
+            client.options.keyUse.isDown = false
+            client.options.releaseMovementKeys()
+        }
         val startTime = System.currentTimeMillis()
         var backOffUntil = 0L
         while (System.currentTimeMillis() - startTime < 60_000) {
@@ -295,6 +313,8 @@ class Combat(
                     onMainThread {
                         player.aimAt(aimPoint(creeper))
                         client.options.keyUp.isDown = false
+                        client.options.keyLeft.isDown = false
+                        client.options.keyRight.isDown = false
                         client.options.keyDown.isDown = safeStep(player.x - creeper.x, player.z - creeper.z)
                         client.options.keySprint.isDown = false
                         client.options.keyJump.isDown = player.horizontalCollision || player.isInWater
@@ -419,35 +439,35 @@ class Combat(
             )
         }
         if (!allowed) return@withCombatCleanup false
-        if (!inventoryOps.equip(blockId)) return@withCombatCleanup false
-
-        var placed = 0
-        repeat(2) {
-            val base = onMainThread { player.blockPosition() }
-            onMainThread {
-                client.options.releaseMovementKeys()
-                client.options.keyUse.isDown = false
-                player.aimAt(Vec3(base.x + 0.5, base.y.toDouble(), base.z + 0.5))
-            }
-            delay(50)
-            onMainThread { client.options.keyJump.isDown = true }
-            val cleared = awaitUntil(450, 25) { onMainThread { player.y >= base.y + 1.02 } }
-            if (cleared) {
+        inventoryOps.withTemporaryItem(blockId) {
+            var placed = 0
+            repeat(2) {
+                val base = onMainThread { player.blockPosition() }
                 onMainThread {
-                    val im = client.gameMode ?: return@onMainThread
-                    val hit = BlockHitResult(Vec3(base.x + 0.5, base.y.toDouble(), base.z + 0.5), Direction.UP, base.below(), false)
-                    im.useItemOn(player, InteractionHand.MAIN_HAND, hit)
-                    player.swingMainHand()
+                    client.options.releaseMovementKeys()
+                    client.options.keyUse.isDown = false
+                    player.aimAt(Vec3(base.x + 0.5, base.y.toDouble(), base.z + 0.5))
+                }
+                delay(50)
+                onMainThread { client.options.keyJump.isDown = true }
+                val cleared = awaitUntil(450, 25) { onMainThread { player.y >= base.y + 1.02 } }
+                if (cleared) {
+                    onMainThread {
+                        val im = client.gameMode ?: return@onMainThread
+                        val hit = BlockHitResult(Vec3(base.x + 0.5, base.y.toDouble(), base.z + 0.5), Direction.UP, base.below(), false)
+                        im.useItemOn(player, InteractionHand.MAIN_HAND, hit)
+                        player.swingMainHand()
+                    }
+                }
+                onMainThread { client.options.keyJump.isDown = false }
+                if (awaitUntil(350, 50) { onMainThread { !level.getBlockState(base).isAir } }) {
+                    placed++
+                } else {
+                    return@withTemporaryItem placed > 0
                 }
             }
-            onMainThread { client.options.keyJump.isDown = false }
-            if (awaitUntil(350, 50) { onMainThread { !level.getBlockState(base).isAir } }) {
-                placed++
-            } else {
-                return@withCombatCleanup placed > 0
-            }
-        }
-        placed >= 2
+            placed >= 2
+        } ?: false
     }
 
     suspend fun kite(entity: Entity, minRange: Int, maxRange: Int, durationMs: Long = 30_000): String = withCombatCleanup {
@@ -475,6 +495,8 @@ class Combat(
                         if (snap.backClear) {
                             player.aimAt(aimPoint(entity))
                             client.options.keyUp.isDown = false
+                            client.options.keyLeft.isDown = false
+                            client.options.keyRight.isDown = false
                             client.options.keyDown.isDown = true
                             client.options.keySprint.isDown = false
                             client.options.keyJump.isDown = player.horizontalCollision || player.isInWater
@@ -562,6 +584,7 @@ class Combat(
 
     suspend fun throwAt(target: Entity?, durationMs: Long = 600): String {
         val player = client.player ?: return "Not connected"
+        val itemName = onMainThread { player.mainHandItem.hoverName.string }
         try {
             onMainThread {
                 target?.let { player.aimAt(aimPoint(it)) }
@@ -571,7 +594,7 @@ class Combat(
         } finally {
             cleanup { onMainThread { client.options.keyUse.isDown = false } }
         }
-        return "Threw ${player.mainHandItem.hoverName.string}"
+        return "Threw $itemName"
     }
 
     private fun applyMeleeAction(
@@ -725,13 +748,14 @@ class Combat(
         client.player?.inventory?.nonEmptyStacks()?.filter { it.value.itemId.path.endsWith("arrow") }?.sumOf { it.value.count } ?: 0
 
     private suspend inline fun <T> withCombatCleanup(block: () -> T): T {
-        val previousAvoidance = setBaritoneAvoidance(false)
+        var previousAvoidance: Boolean? = null
         return try {
+            previousAvoidance = setBaritoneAvoidance(false)
             block()
         } finally {
             cleanup {
                 cancelOwnedBaritone()
-                if (previousAvoidance != null) setBaritoneAvoidance(previousAvoidance)
+                previousAvoidance?.let { setBaritoneAvoidance(it) }
                 onMainThread {
                     client.options.keyUse.isDown = false
                     client.options.releaseMovementKeys()
@@ -757,6 +781,8 @@ class Combat(
             return
         }
         onMainThread {
+            client.options.keyUse.isDown = false
+            client.options.releaseMovementKeys()
             val target = entity.blockPosition()
             val stale = approachGoal?.let { it.distSqr(target) > APPROACH_REPATH_SQ } ?: true
             if (!baritone.customGoalProcess.isActive || baritone.pathingBehavior.goal !is GoalNear || stale) {
@@ -770,10 +796,16 @@ class Combat(
 
     private suspend fun cancelOwnedBaritone() {
         approachGoal = null
-        if (baritone == null) return
-        val active = onMainThread { baritone.pathingBehavior.isPathing || baritone.customGoalProcess.isActive }
-        if (active) {
-            navigation.stop(StopCause(StopKind.HAZARD, "combat maneuver"))
+        val b = baritone ?: return
+        onMainThread {
+            val active = b.pathingBehavior.isPathing ||
+                b.pathingBehavior.hasPath() ||
+                b.pathingBehavior.inProgress.isPresent ||
+                b.customGoalProcess.isActive
+            if (active) {
+                navigation.stop(StopCause(StopKind.HAZARD, "combat maneuver"))
+                runCatching { b.pathingBehavior.cancelEverything() }
+            }
         }
     }
 

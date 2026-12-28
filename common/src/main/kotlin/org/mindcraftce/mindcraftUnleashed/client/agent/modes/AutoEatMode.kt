@@ -3,6 +3,7 @@ package org.mindcraftce.mindcraftUnleashed.client.agent.modes
 import net.minecraft.world.entity.EntityType
 import net.minecraft.world.entity.monster.Monster
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
+import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.skills.FoodPolicy
 import org.mindcraftce.mindcraftUnleashed.client.skills.Threats
 import org.mindcraftce.mindcraftUnleashed.core.config.BehaviorConfig
@@ -18,13 +19,19 @@ class AutoEatMode : Mode {
     private companion object {
         const val HOSTILE_CLEARANCE_SQ = 25.0
         const val MAX_BITES = 3
+        val COMBAT_ACTIONS = setOf("huntEntity", "flee", "kite")
     }
 
     override fun shouldTrigger(agent: Agent): Boolean {
         val player = agent.client.player ?: return false
-        if (player.isDeadOrDying || player.health <= 0f) return false
-        val hostileClose = hasCloseHostile(agent)
+        if (player.isDeadOrDying || player.health <= 0f || player.isSleeping) return false
+        // open container screen owns the clicks and blocks keyUse
+        if (player.containerMenu !== player.inventoryMenu) return false
         val hasGapple = agent.inventoryOps.hasGoldenApple()
+        if (agent.actionManager.currentAction in COMBAT_ACTIONS && !(player.health <= FoodPolicy.CRITICAL_HEALTH && hasGapple)) {
+            return false
+        }
+        val hostileClose = hasCloseHostile(agent)
         if (!FoodPolicy.shouldEat(player.foodData.foodLevel, player.health, player.maxHealth, hostileClose, hasGapple)) {
             return false
         }
@@ -32,8 +39,11 @@ class AutoEatMode : Mode {
     }
 
     override suspend fun execute(agent: Agent) {
+        val canEat = onMainThread { shouldTrigger(agent) }
+        if (!canEat) return
         val player = agent.client.player ?: return
         agent.inventoryOps.eatUntilSafe(maxBites = MAX_BITES) {
+            if (player.containerMenu !== player.inventoryMenu || player.isSleeping) return@eatUntilSafe true
             val criticalGapple = player.health <= FoodPolicy.CRITICAL_HEALTH && agent.inventoryOps.hasGoldenApple()
             !criticalGapple && hasCloseHostile(agent)
         }

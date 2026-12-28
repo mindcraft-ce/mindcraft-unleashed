@@ -10,7 +10,6 @@ graphicsPreset:"fast"
 ao:false
 biomeBlendRadius:0
 mipmapLevels:0
-maxAnisotropyBit:0
 textureFiltering:0
 vignette:false
 entityDistanceScaling:0.5

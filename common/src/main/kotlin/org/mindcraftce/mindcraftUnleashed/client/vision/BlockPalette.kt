@@ -50,6 +50,10 @@ class BlockPalette(
     private val faceWorkerRunning = AtomicBoolean(false)
     private val tintedTextures = ConcurrentHashMap<Pair<VisionTexture, Int>, VisionTexture>()
 
+    fun clearTintedCache() {
+        tintedTextures.clear()
+    }
+
     // main thread only
     fun indexFor(state: BlockState, world: Level, pos: BlockPos): Int {
         indices[state]?.let { return it }

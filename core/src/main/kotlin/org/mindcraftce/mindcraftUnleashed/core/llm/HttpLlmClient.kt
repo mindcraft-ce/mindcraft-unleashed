@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.JsonObject
+import org.mindcraftce.mindcraftUnleashed.core.SharedHttp
 import org.mindcraftce.mindcraftUnleashed.core.config.LlmConfig
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.ChatMessage
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.LlmResponse
@@ -37,7 +38,7 @@ abstract class HttpLlmClient(
 ) : LlmClient {
     protected val logger = LoggerFactory.getLogger("MindcraftLLM")
 
-    private val httpClient: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build()
+    private val httpClient: HttpClient get() = SharedHttp.default
 
     internal abstract fun requestUrl(): String
 

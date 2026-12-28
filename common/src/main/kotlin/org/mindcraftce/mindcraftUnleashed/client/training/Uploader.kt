@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.mindcraftce.mindcraftUnleashed.core.LenientJson
+import org.mindcraftce.mindcraftUnleashed.core.SharedHttp
 import org.mindcraftce.mindcraftUnleashed.core.str
 import org.mindcraftce.mindcraftUnleashed.core.vision.sha256Hex
 import java.net.URI
@@ -65,8 +66,6 @@ class Uploader(private val baseUrl: String, private val http: HttpClient = DEFAU
     private fun url(path: String) = baseUrl.trim().trimEnd('/') + path
 
     companion object {
-        private val DEFAULT_CLIENT: HttpClient by lazy {
-            HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NORMAL).build()
-        }
+        private val DEFAULT_CLIENT: HttpClient get() = SharedHttp.followingRedirects
     }
 }

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import org.mindcraftce.mindcraftUnleashed.core.LenientJson
+import org.mindcraftce.mindcraftUnleashed.core.SharedHttp
 import org.mindcraftce.mindcraftUnleashed.core.arr
 import org.mindcraftce.mindcraftUnleashed.core.bool
 import org.mindcraftce.mindcraftUnleashed.core.int
@@ -85,10 +86,7 @@ object AndyAuth {
     const val CLIENT_TITLE = "mindcraft-unleashed"
 
     private val logger = LoggerFactory.getLogger("MindcraftAndyAuth")
-    private val defaultHttp: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(15))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build()
+    private val defaultHttp: HttpClient get() = SharedHttp.followingRedirects
     private val storeJson = Json {
         prettyPrint = true
         ignoreUnknownKeys = true

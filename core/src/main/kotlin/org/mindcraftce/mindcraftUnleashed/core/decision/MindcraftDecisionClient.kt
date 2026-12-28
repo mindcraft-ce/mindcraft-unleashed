@@ -2,6 +2,7 @@ package org.mindcraftce.mindcraftUnleashed.core.decision
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import org.mindcraftce.mindcraftUnleashed.core.SharedHttp
 import org.mindcraftce.mindcraftUnleashed.core.config.DecisionConfig
 import org.mindcraftce.mindcraftUnleashed.core.llm.LlmCall
 import org.mindcraftce.mindcraftUnleashed.core.llm.LlmCaller
@@ -20,7 +21,7 @@ class MindcraftDecisionClient(
     private val apiKey: String,
     private val caller: LlmCaller,
 ) : DecisionClient {
-    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(config.timeoutMs)).build()
+    private val http: HttpClient get() = SharedHttp.default
     private val base = config.url.trim().trimEnd('/')
 
     internal fun urlFor(kind: String) = "$base/mindcraft/v1/decision/${kind.replace(Regex("[^A-Za-z0-9_-]"), "_").ifEmpty { "unknown" }}"

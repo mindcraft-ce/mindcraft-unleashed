@@ -556,7 +556,6 @@ class Agent(
         lastObservedHealth = -1f
         lastIdleItemCount = -1
         configureBaritone()
-        scope.launch { RecipeIndex.warm() }
         rpAgent.enabled = config.behavior.rpAgent
         logger.info("Agent '${profile.name}' started (LLM: ${taskLlm.providerName}, model: ${llmConfig.model}, decisions: ${decisions.enabled})")
         if (config.behavior.brainEnabled) brain.start()
@@ -618,7 +617,7 @@ class Agent(
         training.tick()
         if (config.behavior.brainEnabled) brain.tick()
 
-        if (++pulseTickCounter >= 10) {
+        if (++pulseTickCounter >= 20) {
             pulseTickCounter = 0
             refreshWorldPulseOnMainThread()
         }

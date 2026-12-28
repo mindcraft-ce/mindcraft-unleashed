@@ -129,8 +129,9 @@ object ClientHooks {
             agent?.onWorldSystemMessage(raw, system)
         }
         if (agent?.config?.research?.enabled == true) return
-        val online = runCatching { Minecraft.getInstance().connection?.onlinePlayers?.map { it.profile.name() } }.getOrNull().orEmpty()
-        val parsed = parseChatLine(raw, online) ?: return
+        val parsed = parseChatLine(raw) {
+            runCatching { Minecraft.getInstance().connection?.onlinePlayers?.map { it.profile.name() } }.getOrNull().orEmpty()
+        } ?: return
         // account name can differ from profile name
         val self = setOfNotNull(agent?.profile?.name, Minecraft.getInstance().user.name)
         if (parsed.sender in self || parsed.sender.lowercase() in SYSTEM_SENDERS) return
@@ -139,7 +140,10 @@ object ClientHooks {
 
     data class ParsedChat(val sender: String, val content: String, val whisper: Boolean)
 
-    internal fun parseChatLine(raw: String, onlinePlayers: Collection<String>): ParsedChat? {
+    internal fun parseChatLine(raw: String, onlinePlayers: Collection<String>): ParsedChat? =
+        parseChatLine(raw) { onlinePlayers }
+
+    internal fun parseChatLine(raw: String, onlinePlayers: () -> Collection<String>): ParsedChat? {
         val cleaned = LEGACY_CODES.replace(raw, "").trim()
         if (cleaned.isEmpty()) return null
         WHISPER_FORMATS.firstNotNullOfOrNull { it.find(cleaned) }?.let { m ->
@@ -149,7 +153,7 @@ object ClientHooks {
             return ParsedChat(m.groupValues[1], m.groupValues[2], whisper = false)
         }
         val m = PLUGIN_CHAT.firstNotNullOfOrNull { it.find(cleaned) } ?: return null
-        return m.takeIf { it.groupValues[1] in onlinePlayers }?.let {
+        return m.takeIf { it.groupValues[1] in onlinePlayers() }?.let {
             ParsedChat(it.groupValues[1], it.groupValues[2], whisper = false)
         }
     }

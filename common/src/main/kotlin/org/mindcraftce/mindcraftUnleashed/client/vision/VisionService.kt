@@ -49,6 +49,7 @@ class VisionService(private val agent: Agent) {
     private val blockPalette by lazy { BlockPalette(agent.client, agent.scope, textures) }
     private val cache by lazy { SectionCache(agent.client, blockPalette) }
     private val entityMeshes by lazy { EntityMeshes(agent.client, textures) }
+    @Volatile private var cacheWarm = false
     private val frameRef = AtomicReference<VisionFrame?>(null)
     private val seqCounter = AtomicLong(0)
     private val lastConsumedAt = AtomicLong(0)
@@ -65,6 +66,14 @@ class VisionService(private val agent: Agent) {
     fun stop() {
         loopJob?.cancel()
         loopJob = null
+        releaseIdleCache()
+    }
+
+    private fun releaseIdleCache() {
+        if (!cacheWarm) return
+        cacheWarm = false
+        cache.clear()
+        blockPalette.clearTintedCache()
     }
 
     fun noteConsumed() {
@@ -81,10 +90,18 @@ class VisionService(private val agent: Agent) {
     }
 
     fun tick() {
-        if (!cfg.enabled) return
+        if (!cfg.enabled) {
+            releaseIdleCache()
+            return
+        }
+        val idle = System.currentTimeMillis() - lastConsumedAt.get() > cfg.idlePauseMs
+        if (idle) {
+            releaseIdleCache()
+            return
+        }
         if (cfg.captureIntervalMs <= 0) return // on demand renders fill the cache themselves
-        if (System.currentTimeMillis() - lastConsumedAt.get() > cfg.idlePauseMs) return
         if (!usingRaycast()) return
+        cacheWarm = true
         cache.refresh(budgetNanos = 1_500_000, radiusBlocks = cfg.maxDistance)
     }
 
@@ -186,6 +203,7 @@ class VisionService(private val agent: Agent) {
         val world = agent.client.level ?: return null
         val player = agent.client.player ?: return null
 
+        cacheWarm = true
         var guard = 0
         while (!cache.refresh(budgetNanos = 12_000_000, radiusBlocks = cfg.maxDistance) && ++guard < 5) {
             // warm cold cache

@@ -17,6 +17,10 @@ class SectionCache(private val client: Minecraft, private val blockPalette: Bloc
 
     val sections = ConcurrentHashMap<Long, VisionSection>()
 
+    fun clear() {
+        sections.clear()
+    }
+
     // sorted nearest-first so the per-tick budget refreshes sections closest to the camera
     private var offsets: Array<IntArray> = emptyArray()
     private var offsetsRadius = -1

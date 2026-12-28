@@ -27,6 +27,7 @@ import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.state.BlockState
 import org.mindcraftce.mindcraftUnleashed.client.cleanup
 import org.mindcraftce.mindcraftUnleashed.client.onMainThread
+import org.mindcraftce.mindcraftUnleashed.client.opt.HeadlessRuntime
 import org.slf4j.LoggerFactory
 import java.io.File
 import java.util.function.Consumer
@@ -685,6 +686,20 @@ class Navigation(private val client: Minecraft) {
             s.blockFreeLook.value = false
             s.smoothLook.value = true
             s.smoothLookTicks.value = 5
+
+            runCatching { s.pruneRegionsFromRAM.value = true }
+            if (HeadlessRuntime.isHeadless()) {
+                runCatching {
+                    s.renderPath.value = false
+                    s.renderGoal.value = false
+                    s.renderSelectionBoxes.value = false
+                    s.renderCachedChunks.value = false
+                    s.renderSelection.value = false
+                    s.elytraRenderRaytraces.value = false
+                    s.elytraRenderHitboxRaytraces.value = false
+                    s.elytraRenderSimulation.value = false
+                }
+            }
             logger.info("Baritone settings configured")
         } catch (e: Exception) {
             logger.warn("Failed to configure Baritone: ${e.message}")

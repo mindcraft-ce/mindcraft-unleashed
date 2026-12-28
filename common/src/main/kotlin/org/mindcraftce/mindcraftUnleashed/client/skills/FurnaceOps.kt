@@ -26,21 +26,32 @@ class FurnaceOps(private val client: Minecraft) {
             onMainThread { client.gameMode?.handleContainerInput(syncId, slot, 0, action, player) }
         }
 
+        suspend fun returnCarried(preferredSlot: Int?) {
+            if (onMainThread { handler.carried.isEmpty }) return
+            if (preferredSlot != null) {
+                click(preferredSlot, ContainerInput.PICKUP)
+                delay(50)
+            }
+            if (onMainThread { handler.carried.isEmpty }) return
+            val emptySlot = onMainThread { INVENTORY.firstOrNull { handler.slots[it].item.isEmpty } } ?: return
+            click(emptySlot, ContainerInput.PICKUP)
+            delay(50)
+        }
+
+        var lastPickedSlot: Int? = null
         try {
             if (onMainThread { handler.slots[FUEL].item.isEmpty } && !placeFuel(handler, player, reservedFuel)) {
                 return SmeltResult(false, 0, "No fuel in inventory (need coal, planks, logs, etc.)")
             }
-            val source = handler.findSlot(itemId, INVENTORY)
+            val source = onMainThread { handler.findSlot(itemId, INVENTORY) }
                 ?: return SmeltResult(false, 0, "No '${itemId.path}' in inventory to smelt")
 
+            lastPickedSlot = source
             click(source, ContainerInput.PICKUP)
             delay(100)
             click(INPUT, ContainerInput.PICKUP)
             delay(100)
-            if (onMainThread { !handler.carried.isEmpty }) {
-                click(source, ContainerInput.PICKUP)
-                delay(50)
-            }
+            returnCarried(source)
 
             // plain furnaces do ~10s/item, break if nothing finishes for 12s
             val deadline = System.currentTimeMillis() + 15_000 + count * 10_500L
@@ -49,22 +60,28 @@ class FurnaceOps(private val client: Minecraft) {
             while (System.currentTimeMillis() < deadline && smelted < count) {
                 delay(1000)
                 if (onMainThread { player.containerMenu !== handler }) break
-                val output = onMainThread { handler.slots[OUTPUT].item.count }
-                if (output > 0) {
-                    smelted += output
-                    lastCollect = System.currentTimeMillis()
+                val outputBefore = onMainThread { handler.slots[OUTPUT].item.count }
+                if (outputBefore > 0) {
                     click(OUTPUT, ContainerInput.QUICK_MOVE)
                     delay(100)
+                    val outputAfter = onMainThread { handler.slots[OUTPUT].item.count }
+                    val taken = (outputBefore - outputAfter).coerceAtLeast(0)
+                    if (taken > 0) {
+                        smelted += taken
+                        lastCollect = System.currentTimeMillis()
+                    }
                 } else if (onMainThread { handler.slots[INPUT].item.isEmpty }) {
                     break
                 }
                 if (System.currentTimeMillis() - lastCollect > 12_000) break
             }
 
-            val remaining = onMainThread { handler.slots[OUTPUT].item.count }
-            if (remaining > 0) {
-                smelted += remaining
+            val remainingBefore = onMainThread { handler.slots[OUTPUT].item.count }
+            if (remainingBefore > 0) {
                 click(OUTPUT, ContainerInput.QUICK_MOVE)
+                delay(100)
+                val remainingAfter = onMainThread { handler.slots[OUTPUT].item.count }
+                smelted += (remainingBefore - remainingAfter).coerceAtLeast(0)
             }
 
             return if (smelted > 0)
@@ -75,6 +92,7 @@ class FurnaceOps(private val client: Minecraft) {
             cleanup {
                 // skip cleanup if disconnected or another menu replaced this one
                 if (onMainThread { client.player === player && player.containerMenu === handler }) {
+                    returnCarried(lastPickedSlot)
                     for (slot in listOf(INPUT, FUEL)) {
                         if (onMainThread { !handler.slots[slot].item.isEmpty }) {
                             click(slot, ContainerInput.QUICK_MOVE)
@@ -88,15 +106,28 @@ class FurnaceOps(private val client: Minecraft) {
         }
     }
 
+    // place fuel directly into FUEL (slot 1) via PICKUP — QUICK_MOVE sends smeltable logs into INPUT (slot 0)
     private suspend fun placeFuel(
         handler: AbstractFurnaceMenu,
         player: LocalPlayer,
         reservedFuel: Map<String, Int>
     ): Boolean {
-        for (fuelName in FuelPolicy.preferenceOrder(InventorySnapshot.takeByPath(player), reservedFuel)) {
-            val source = handler.findSlot(Identifier.parse(fuelName), INVENTORY) ?: continue
-            onMainThread { client.gameMode?.handleContainerInput(handler.containerId, source, 0, ContainerInput.QUICK_MOVE, player) }
-            delay(100)
+        val inv = onMainThread { InventorySnapshot.takeByPath(player) }
+        for (fuelName in FuelPolicy.preferenceOrder(inv, reservedFuel)) {
+            val source = onMainThread { handler.findSlot(Identifier.parse(fuelName), INVENTORY) } ?: continue
+            try {
+                onMainThread { client.gameMode?.handleContainerInput(handler.containerId, source, 0, ContainerInput.PICKUP, player) }
+                delay(80)
+                onMainThread { client.gameMode?.handleContainerInput(handler.containerId, FUEL, 0, ContainerInput.PICKUP, player) }
+                delay(100)
+            } finally {
+                cleanup {
+                    if (onMainThread { client.player === player && player.containerMenu === handler && !handler.carried.isEmpty }) {
+                        onMainThread { client.gameMode?.handleContainerInput(handler.containerId, source, 0, ContainerInput.PICKUP, player) }
+                        delay(50)
+                    }
+                }
+            }
             if (onMainThread { !handler.slots[FUEL].item.isEmpty }) return true
         }
         return false

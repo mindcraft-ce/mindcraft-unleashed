@@ -86,5 +86,5 @@ object FuelPolicy {
     private fun isLog(path: String) = path.endsWith("_log") || path.endsWith("_wood")
 
     private fun plankFor(log: String) =
-        log.substringBeforeLast("_log").substringBeforeLast("_wood") + "_planks"
+        log.removePrefix("stripped_").substringBeforeLast("_log").substringBeforeLast("_wood") + "_planks"
 }

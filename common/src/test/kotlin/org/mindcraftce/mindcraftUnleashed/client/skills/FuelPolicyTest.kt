@@ -80,4 +80,15 @@ class FuelPolicyTest {
         assertEquals("spruce_planks", c.item)
         assertTrue(c.craftPlanksFromLogs > 0)
     }
+
+    @Test
+    fun convertsStrippedLogsAndWoodToBasePlanks() {
+        val log = FuelPolicy.choose(mapOf("stripped_oak_log" to 2), 6)!!
+        assertEquals("oak_planks", log.item)
+        assertTrue(log.craftPlanksFromLogs > 0)
+
+        val wood = FuelPolicy.choose(mapOf("stripped_birch_wood" to 2), 6)!!
+        assertEquals("birch_planks", wood.item)
+        assertTrue(wood.craftPlanksFromLogs > 0)
+    }
 }

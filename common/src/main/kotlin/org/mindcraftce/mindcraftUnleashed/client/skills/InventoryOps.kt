@@ -15,7 +15,9 @@ class InventoryOps(private val client: Minecraft) {
 
     private fun stacks() = client.player?.inventory?.nonEmptyStacks().orEmpty()
 
-    fun findItem(itemId: Identifier): Int? = stacks().firstOrNull { it.value.itemId == itemId }?.index
+    private fun bagStacks() = stacks().filter { it.index < 36 }
+
+    fun findItem(itemId: Identifier): Int? = bagStacks().firstOrNull { it.value.itemId == itemId }?.index
 
     fun countItem(itemId: Identifier): Int = stacks().filter { it.value.itemId == itemId }.sumOf { it.value.count }
 
@@ -33,9 +35,11 @@ class InventoryOps(private val client: Minecraft) {
 
     suspend fun equipBestTool(block: Block): Boolean {
         val state = block.defaultBlockState()
-        val best = stacks().filter { it.value.getDestroySpeed(state) > 1.0f }
-            .maxByOrNull { it.value.getDestroySpeed(state) } ?: return false
-        return equip(best.value.itemId)
+        val best = onMainThread {
+            bagStacks().filter { it.value.getDestroySpeed(state) > 1.0f }
+                .maxByOrNull { it.value.getDestroySpeed(state) }?.value?.itemId
+        } ?: return false
+        return equip(best)
     }
 
     fun findBestWeaponSlot(): Int? = stacks()
@@ -149,19 +153,25 @@ class InventoryOps(private val client: Minecraft) {
 
     private val armorSlots = setOf(EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET)
 
-    suspend fun equip(itemId: Identifier, hotbarSlot: Int = 0): Boolean {
-        val player = client.player ?: return false
-        val slot = findItem(itemId) ?: return false
-        val wearSlot = player.inventory.getItem(slot).get(DataComponents.EQUIPPABLE)?.slot?.takeIf { it in armorSlots }
-        return if (wearSlot != null) equipToEquipmentSlot(slot, wearSlot) else selectInHotbar(slot, hotbarSlot)
+    suspend fun equip(itemId: Identifier, hotbarSlot: Int = -1): Boolean {
+        val info = onMainThread {
+            val player = client.player ?: return@onMainThread null
+            val slot = findItem(itemId) ?: return@onMainThread null
+            val wearSlot = player.inventory.getItem(slot).get(DataComponents.EQUIPPABLE)?.slot?.takeIf { it in armorSlots }
+            val targetBar = if (hotbarSlot >= 0) hotbarSlot else tempHotbarSlot(avoidSlot = findBestWeaponSlot() ?: -1)
+            Triple(slot, wearSlot, targetBar)
+        } ?: return false
+        val (slot, wearSlot, targetBar) = info
+        return if (wearSlot != null) equipToEquipmentSlot(slot, wearSlot) else selectInHotbar(slot, targetBar)
     }
 
-    suspend fun equipToSlot(itemId: Identifier, target: EquipmentSlot): Boolean {
-        val slot = findItem(itemId) ?: return false
-        return equipToEquipmentSlot(slot, target)
+    suspend fun equipToSlot(itemId: Identifier, target: EquipmentSlot, requireInventoryMenu: Boolean = false): Boolean {
+        val slot = onMainThread { findItem(itemId) } ?: return false
+        return equipToEquipmentSlot(slot, target, requireInventoryMenu)
     }
 
-    suspend fun equipToOffhand(itemId: Identifier): Boolean = equipToSlot(itemId, EquipmentSlot.OFFHAND)
+    suspend fun equipToOffhand(itemId: Identifier, requireInventoryMenu: Boolean = false): Boolean =
+        equipToSlot(itemId, EquipmentSlot.OFFHAND, requireInventoryMenu)
 
     suspend fun <T> withTemporaryItem(
         itemId: Identifier,
@@ -205,20 +215,18 @@ class InventoryOps(private val client: Minecraft) {
             if (onMainThread { player.mainHandItem.itemId != itemId }) return null
             return block()
         } finally {
-            if (selected || swapped) {
-                cleanup {
-                    onMainThread {
-                        if (swapped && player.containerMenu === player.inventoryMenu) {
-                            client.gameMode?.handleContainerInput(
-                                player.inventoryMenu.containerId,
-                                playerHandlerSlot(slot),
-                                swapTarget,
-                                ContainerInput.SWAP,
-                                player
-                            )
-                        }
-                        if (selected) player.inventory.selectedSlot = previous
+            cleanup {
+                onMainThread {
+                    if (swapped && player.containerMenu === player.inventoryMenu) {
+                        client.gameMode?.handleContainerInput(
+                            player.inventoryMenu.containerId,
+                            playerHandlerSlot(slot),
+                            swapTarget,
+                            ContainerInput.SWAP,
+                            player
+                        )
                     }
+                    if (selected) player.inventory.selectedSlot = previous
                 }
             }
         }
@@ -246,7 +254,7 @@ class InventoryOps(private val client: Minecraft) {
         if (player.containerMenu !== player.inventoryMenu) player.closeContainer()
     }
 
-    private suspend fun equipToEquipmentSlot(invSlot: Int, target: EquipmentSlot): Boolean {
+    private suspend fun equipToEquipmentSlot(invSlot: Int, target: EquipmentSlot, requireInventoryMenu: Boolean = false): Boolean {
         val player = client.player ?: return false
         val handlerTarget = when (target) {
             EquipmentSlot.HEAD -> 5
@@ -257,14 +265,17 @@ class InventoryOps(private val client: Minecraft) {
             else -> return selectInHotbar(invSlot)
         }
         val handlerSource = playerHandlerSlot(invSlot)
-        onMainThread {
-            val im = client.gameMode ?: return@onMainThread
-            closeOtherMenu()
+        val ok = onMainThread {
+            val im = client.gameMode ?: return@onMainThread false
+            if (requireInventoryMenu && player.containerMenu !== player.inventoryMenu) return@onMainThread false
+            if (!requireInventoryMenu) closeOtherMenu()
             val handler = player.inventoryMenu
             im.handleContainerInput(handler.containerId, handlerSource, 0, ContainerInput.PICKUP, player)
             im.handleContainerInput(handler.containerId, handlerTarget, 0, ContainerInput.PICKUP, player)
             if (!handler.carried.isEmpty) im.handleContainerInput(handler.containerId, handlerSource, 0, ContainerInput.PICKUP, player)
+            true
         }
+        if (!ok) return false
         delay(100)
         return true
     }
@@ -272,18 +283,19 @@ class InventoryOps(private val client: Minecraft) {
     suspend fun drop(itemId: Identifier, count: Int): Int {
         val player = client.player ?: return 0
         var dropped = 0
-        for ((index, stack) in stacks()) {
-            if (stack.itemId != itemId) continue
-            repeat(minOf(count - dropped, stack.count)) {
-                onMainThread {
-                    closeOtherMenu()
-                    client.gameMode?.handleContainerInput(
-                        player.inventoryMenu.containerId, playerHandlerSlot(index), 0, ContainerInput.THROW, player)
-                }
-                delay(50)
-                dropped++
+        while (dropped < count) {
+            val threw = onMainThread {
+                val gm = client.gameMode ?: return@onMainThread false
+                val index = findItem(itemId) ?: return@onMainThread false
+                closeOtherMenu()
+                gm.handleContainerInput(
+                    player.inventoryMenu.containerId, playerHandlerSlot(index), 0, ContainerInput.THROW, player
+                )
+                true
             }
-            if (dropped >= count) break
+            if (!threw) break
+            delay(50)
+            dropped++
         }
         return dropped
     }

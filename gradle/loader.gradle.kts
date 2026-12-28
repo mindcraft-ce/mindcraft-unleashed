@@ -10,7 +10,7 @@ the<SourceSetContainer>().named("main") {
     (extensions.getByName("kotlin") as SourceDirectorySet)
         .srcDirs("../core/src/main/kotlin", "../common/src/main/kotlin", "../common/src/compat/${property("compat")}/kotlin")
     resources.srcDir("../common/src/main/resources")
-    java.srcDir("../common/src/main/java")
+    java.srcDirs("../common/src/main/java", "../common/src/compat/${property("compat")}/java")
 }
 
 // graaljs ships separately in the :scripting jar

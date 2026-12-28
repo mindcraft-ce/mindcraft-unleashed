@@ -2,6 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "package": "org.mindcraftce.mindcraftUnleashed.mixin",
+  "plugin": "org.mindcraftce.mindcraftUnleashed.mixin.MindcraftMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "client": [
     "BlockEntityRenderDispatcherMixin",
@@ -21,7 +22,6 @@
     "MemoryReserveMixin",
     "ModelManagerMixin",
     "OptionsMixin",
-    "PalettedTextureManagerMixin",
     "ParticleEngineMixin",
     "ParticleResourcesMixin",
     "PeriodicNotificationManagerMixin",
@@ -32,7 +32,6 @@
     "SoundEngineMixin",
     "SoundManagerMixin",
     "SpriteLoaderMixin",
-    "StagingBufferMixin",
     "TextureManagerMixin",
     "UtilMixin",
     "ViewAreaMixin"

@@ -1,6 +1,8 @@
 package org.mindcraftce.mindcraftUnleashed.client.tools.impl.action
 
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.registries.BuiltInRegistries
@@ -427,7 +429,11 @@ object ObsidianCasting {
                 }
             } finally {
                 if (waterPlaced != null) {
-                    cleanup { recoverWaterAt(agent, waterPlaced, stand) }
+                    if (currentCoroutineContext().isActive) {
+                        recoverWaterAt(agent, waterPlaced, stand, allowWalk = true)
+                    } else {
+                        cleanup { recoverWaterAt(agent, waterPlaced, stand, allowWalk = false) }
+                    }
                 }
             }
             val delta = agent.inventoryOps.countItem(OBSIDIAN) - before
@@ -523,7 +529,11 @@ object ObsidianCasting {
                     val mined = mineFloodedSheet(agent, world, rimPour, n, have)
                     if (mined > 0) log += "flood-mined $mined obsidian from lava pool at Y=${rimPour.entry.y} (have ${have()}/$n)"
                 } finally {
-                    cleanup { recoverWaterAt(agent, rimPour.waterCell, rimPour.stand) }
+                    if (currentCoroutineContext().isActive) {
+                        recoverWaterAt(agent, rimPour.waterCell, rimPour.stand, allowWalk = true)
+                    } else {
+                        cleanup { recoverWaterAt(agent, rimPour.waterCell, rimPour.stand, allowWalk = false) }
+                    }
                 }
             }
         }
@@ -720,16 +730,15 @@ object ObsidianCasting {
         var attempts = 0
         val maxAttempts = n * 2 + 4
         var lastBlocker: String? = null
-        var waterInMold = false
+        var waterSite: Pair<BlockPos, Direction>? = null
 
         try {
             while (have() < n && attempts++ < maxAttempts) {
                 val currentSite = site?.takeIf { (c, f) -> onMainThread { isMoldIntact(world, c, f) } }
                     ?: run {
-                        val prev = site
-                        if (waterInMold && prev != null) {
+                        waterSite?.let { prev ->
                             recoverWaterAt(agent, ObsidianCastGeometry.waterCell(prev.first, prev.second), ObsidianCastGeometry.standPosition(prev.first, prev.second))
-                            waterInMold = false
+                            waterSite = null
                         }
                         val found = onMainThread { findMoldSite(agent, world, triedSites) }
                             ?: return "no flat spot within $SITE_SEARCH_RADIUS blocks to build the obsidian mold; move to open ground and call obtain again"
@@ -749,10 +758,12 @@ object ObsidianCasting {
                 val stand = ObsidianCastGeometry.standPosition(cast, facing)
                 val approach = ObsidianCastGeometry.approachPosition(cast, facing)
                 val waterCell = ObsidianCastGeometry.waterCell(cast, facing)
-                waterInMold = onMainThread { world.getFluidState(waterCell).isSource && Hazards.isWater(world, waterCell) }
+                waterSite = if (onMainThread { world.getFluidState(waterCell).isSource && Hazards.isWater(world, waterCell) }) {
+                    currentSite
+                } else null
 
                 // water in the trough before scooping lava so one bucket can do water first then carry lava
-                if (!waterInMold) {
+                if (waterSite == null) {
                     ensureFilledBucket(agent, "water_bucket", log, obtainSub)?.let { return it }
                     if (!moveToMoldStand(agent, world, stand, approach)) {
                         lastBlocker = "couldn't reach the mold standing block"
@@ -764,7 +775,7 @@ object ObsidianCasting {
                         site = null
                         continue
                     }
-                    waterInMold = true
+                    waterSite = currentSite
                 }
 
                 if (agent.inventoryOps.countItem(LAVA_BUCKET) == 0) {
@@ -785,7 +796,7 @@ object ObsidianCasting {
                 }
 
                 if (!onMainThread { world.getFluidState(waterCell).isSource && Hazards.isWater(world, waterCell) }) {
-                    waterInMold = false
+                    waterSite = null
                     continue
                 }
 
@@ -812,10 +823,14 @@ object ObsidianCasting {
                 }
             }
         } finally {
-            val prev = site
-            if (waterInMold && prev != null) {
-                cleanup {
-                    recoverWaterAt(agent, ObsidianCastGeometry.waterCell(prev.first, prev.second), ObsidianCastGeometry.standPosition(prev.first, prev.second))
+            val prev = waterSite
+            if (prev != null) {
+                val cell = ObsidianCastGeometry.waterCell(prev.first, prev.second)
+                val stand = ObsidianCastGeometry.standPosition(prev.first, prev.second)
+                if (currentCoroutineContext().isActive) {
+                    recoverWaterAt(agent, cell, stand, allowWalk = true)
+                } else {
+                    cleanup { recoverWaterAt(agent, cell, stand, allowWalk = false) }
                 }
             }
         }
@@ -1053,13 +1068,18 @@ object ObsidianCasting {
         }
     }
 
-    private suspend fun recoverWaterAt(agent: Agent, waterCell: BlockPos, preferredStand: BlockPos) {
+    private suspend fun recoverWaterAt(
+        agent: Agent,
+        waterCell: BlockPos,
+        preferredStand: BlockPos,
+        allowWalk: Boolean = true,
+    ) {
         val world = agent.client.level ?: return
         if (!onMainThread { world.getFluidState(waterCell).isSource && Hazards.isWater(world, waterCell) }) return
         if (agent.inventoryOps.countItem(EMPTY_BUCKET) == 0) return
 
         val here = onMainThread { agent.client.player?.blockPosition() }
-        if (here != null && here != preferredStand && here.distSqr(waterCell) > 16.0) {
+        if (allowWalk && here != null && here != preferredStand && here.distSqr(waterCell) > 16.0) {
             agent.navigation.goTo(preferredStand, 15_000)
         }
         if (!agent.inventoryOps.equip(EMPTY_BUCKET)) return

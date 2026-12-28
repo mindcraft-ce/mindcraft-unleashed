@@ -44,19 +44,20 @@ object PiglinBarter {
             return "Used remaining gold to craft golden_boots; gather more gold_ingot before bartering."
         }
 
-        val before = InventorySnapshot.take(player)
-        fun gainedTarget() = target?.let { t ->
-            InventorySnapshot.diff(before, InventorySnapshot.take(player))[t] ?: 0
+        val before = onMainThread { InventorySnapshot.take(player) }
+        suspend fun gainedTarget() = target?.let { t ->
+            onMainThread { InventorySnapshot.diff(before, InventorySnapshot.take(player))[t] ?: 0 }
         } ?: 0
 
         var goldSpent = 0
         var noPiglinStrikes = 0
+        var noHandStrikes = 0
         var stopReason: String? = null
 
-        while (goldSpent < maxGold && agent.inventoryOps.countItem(GOLD_INGOT) > 0) {
+        while (goldSpent < maxGold && onMainThread { agent.inventoryOps.countItem(GOLD_INGOT) } > 0) {
             if (target != null && gainedTarget() >= count) break
             if (target == null && goldSpent >= count) break
-            if (!hasRoomForDrop(agent, target)) {
+            if (!onMainThread { hasRoomForDrop(agent, target) }) {
                 stopReason = "Inventory is full from barter loot; clear a slot before bartering more."
                 break
             }
@@ -89,22 +90,29 @@ object PiglinBarter {
 
             val handed = ArrayList<Piglin>(MAX_BATCH)
             for (piglin in piglins.take(MAX_BATCH)) {
-                if (goldSpent >= maxGold || agent.inventoryOps.countItem(GOLD_INGOT) == 0) break
+                if (goldSpent >= maxGold || onMainThread { agent.inventoryOps.countItem(GOLD_INGOT) } == 0) break
                 if (target == null && goldSpent >= count) break
                 if (!agent.entityInteraction.approach(piglin)) continue
-                if (!agent.inventoryOps.equip(GOLD_INGOT)) break
-                val ingotsBefore = agent.inventoryOps.countItem(GOLD_INGOT)
-                agent.entityInteraction.interact(piglin)
-                val consumed = awaitUntil(400, 50) { agent.inventoryOps.countItem(GOLD_INGOT) < ingotsBefore }
-                if (consumed) {
-                    goldSpent += ingotsBefore - agent.inventoryOps.countItem(GOLD_INGOT)
+                val spentHere = agent.inventoryOps.withTemporaryItem(GOLD_INGOT) {
+                    val ingotsBefore = onMainThread { agent.inventoryOps.countItem(GOLD_INGOT) }
+                    agent.entityInteraction.interact(piglin)
+                    val consumed = awaitUntil(400, 50) { onMainThread { agent.inventoryOps.countItem(GOLD_INGOT) < ingotsBefore } }
+                    if (consumed) ingotsBefore - onMainThread { agent.inventoryOps.countItem(GOLD_INGOT) } else 0
+                } ?: break
+                if (spentHere > 0) {
+                    goldSpent += spentHere
                     handed.add(piglin)
                 }
             }
             if (handed.isEmpty()) {
+                if (++noHandStrikes >= 4) {
+                    stopReason = "Could not hand gold to nearby piglins (unreachable or busy)."
+                    break
+                }
                 delay(1_500)
                 continue
             }
+            noHandStrikes = 0
 
             awaitUntil(BARTER_WAIT_MS, 250) {
                 onMainThread { handed.all { !it.isAlive || it.armPose != PiglinArmPose.ADMIRING_ITEM } }
@@ -113,11 +121,13 @@ object PiglinBarter {
             DropPickup.collect(agent, 8.0) { target == null || it.item.itemId == target }
         }
 
-        val gains = InventorySnapshot.formatGains(InventorySnapshot.diff(before, InventorySnapshot.take(player)))
+        val finalGains = onMainThread { InventorySnapshot.diff(before, InventorySnapshot.take(player)) }
+        val gains = InventorySnapshot.formatGains(finalGains)
+        val gainedCount = target?.let { finalGains[it] ?: 0 } ?: 0
         val goal = when {
             target == null -> "bartered $goldSpent gold"
-            gainedTarget() >= count -> "got $count ${target.path} for $goldSpent gold"
-            else -> "spent $goldSpent gold but only got ${gainedTarget()}/$count ${target.path} " +
+            gainedCount >= count -> "got $count ${target.path} for $goldSpent gold"
+            else -> "spent $goldSpent gold but only got $gainedCount/$count ${target.path} " +
                 "(barter loot is random, ~11 gold per obsidian on average; bring more gold and retry)"
         }
         val tail = stopReason?.let { " $it" } ?: if (goldSpent == 0)

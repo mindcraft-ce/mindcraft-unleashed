@@ -26,9 +26,11 @@ object DropPickup {
         } ?: return 0
         var picked = 0
         for (item in items) {
-            if (item.isRemoved) continue
-            if (agent.navigation.goTo(item.blockPosition(), WALK_MS) != PathResult.SUCCESS && !item.isRemoved) continue
-            if (awaitUntil(1_500, 100) { item.isRemoved }) picked++
+            val pos = onMainThread { if (item.isRemoved) null else item.blockPosition() } ?: continue
+            val res = agent.navigation.goTo(pos, WALK_MS)
+            if (res == PathResult.CANCELLED) break
+            if (res != PathResult.SUCCESS && onMainThread { !item.isRemoved }) continue
+            if (awaitUntil(1_500, 100) { onMainThread { item.isRemoved } }) picked++
         }
         return picked
     }

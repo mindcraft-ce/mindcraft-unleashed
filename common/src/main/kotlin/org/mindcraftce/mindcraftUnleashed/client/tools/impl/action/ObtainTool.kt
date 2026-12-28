@@ -404,12 +404,13 @@ object ObtainTool : TypedTool {
         log: MutableList<String>,
         depth: Int
     ): String? {
+        val goal = countOf(agent, id) + n
         val maxAttempts = n * 2 + 3
         var attempts = 0
         var consecutiveNotFound = 0
         var lastFailure: String? = null
 
-        while (countOf(agent, id) < n && attempts++ < maxAttempts) {
+        while (countOf(agent, id) < goal && attempts++ < maxAttempts) {
             if (strategy.preferShear && shearAttempt(agent, strategy, log, depth)) {
                 CollectTool.execute(agent, mapOf("radius" to 12))
                 consecutiveNotFound = 0
@@ -435,9 +436,9 @@ object ObtainTool : TypedTool {
         }
 
         val have = countOf(agent, id)
-        return if (have >= n) null
+        return if (have >= goal) null
         else lastFailure
-            ?: "hunted ${strategy.entities.joinToString("/")} but only got $have/$n ${id.path} " +
+            ?: "hunted ${strategy.entities.joinToString("/")} but only got $have/$goal ${id.path} " +
                 "in $maxAttempts attempts (drops are random; call obtain again to keep hunting)"
     }
 
@@ -484,7 +485,7 @@ object ObtainTool : TypedTool {
         "water_bucket" -> fillBucket(agent, "water", log, depth)
         "lava_bucket" -> fillBucket(agent, "lava", log, depth)
         "milk_bucket" -> milkBucket(agent, log, depth)
-        "obsidian" -> ObsidianCasting.cast(agent, n, log) { itemId, count ->
+        "obsidian" -> ObsidianCasting.cast(agent, countOf(agent, id) + n, log) { itemId, count ->
             if (depth >= MAX_DEPTH) "skipped: acquisition chain too deep at ${itemId.path}"
             else obtain(agent, itemId, count, depth + 1).text
         }

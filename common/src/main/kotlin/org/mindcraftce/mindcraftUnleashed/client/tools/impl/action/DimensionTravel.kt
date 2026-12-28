@@ -171,9 +171,11 @@ object DimensionTravel {
         val right = if (unlit.axis == Direction.Axis.X) Direction.EAST else Direction.SOUTH
         val checks = (0 until unlit.floor.size).map { unlit.anchor.relative(right, it) }
         for (floorBlock in unlit.floor) {
-            if (!agent.inventoryOps.equip(FLINT_AND_STEEL)) return null
             if (!agent.navigation.isWithinReach(floorBlock, 4.0)) agent.navigation.goNear(floorBlock, 3)
-            agent.blockInteraction.interact(floorBlock, face = Direction.UP)
+            val acted = agent.inventoryOps.withTemporaryItem(FLINT_AND_STEEL) {
+                agent.blockInteraction.interact(floorBlock, face = Direction.UP)
+            }
+            if (acted == null) return null
             val lit = awaitUntil(3_000, 100) {
                 onMainThread { checks.any { world.getBlockState(it).`is`(Blocks.NETHER_PORTAL) } }
             }
@@ -230,19 +232,23 @@ object DimensionTravel {
         ensure(agent, FLINT_AND_STEEL, 1, log, obtainSub)?.let { return fail(it) }
         ensure(agent, Identifier.parse(scaffold), 4, log, obtainSub)?.let { return fail(it) }
 
-        val anchor = findSite(agent, world)
+        val anchor = onMainThread { findSite(agent, world) }
             ?: return fail("no flat spot within $SITE_SEARCH_RADIUS blocks for a portal frame; " +
                 "move to open, level ground")
 
         for ((pos, isObsidian) in PortalGeometry.buildOrder(anchor)) {
-            if (!world.getBlockState(pos).isAir) continue
+            if (onMainThread { !world.getBlockState(pos).isAir }) continue
             val material = if (isObsidian) OBSIDIAN else Identifier.parse(scaffold)
-            if (!agent.inventoryOps.equip(material)) return fail("ran out of ${material.path} mid-build")
             if (!agent.navigation.isWithinReach(pos, 4.0)) agent.navigation.goNear(pos, 3)
-            if (!agent.blockInteraction.placeBlock(pos)) {
+            val placedFirst = agent.inventoryOps.withTemporaryItem(material) {
+                agent.blockInteraction.placeBlock(pos)
+            } ?: return fail("ran out of ${material.path} mid-build")
+            if (!placedFirst) {
                 agent.navigation.goNear(pos, 2)
-                agent.inventoryOps.equip(material)
-                if (!agent.blockInteraction.placeBlock(pos)) {
+                val placedRetry = agent.inventoryOps.withTemporaryItem(material) {
+                    agent.blockInteraction.placeBlock(pos)
+                } ?: return fail("ran out of ${material.path} mid-build")
+                if (!placedRetry) {
                     return fail("couldn't place a frame block at (${pos.x}, ${pos.y}, ${pos.z})")
                 }
             }
@@ -250,12 +256,16 @@ object DimensionTravel {
         log += "portal frame built at (${anchor.x}, ${anchor.y}, ${anchor.z})"
 
         for (floorBlock in PortalGeometry.lightTargets(anchor)) {
-            if (!agent.inventoryOps.equip(FLINT_AND_STEEL)) return fail("lost the flint_and_steel")
             if (!agent.navigation.isWithinReach(floorBlock, 4.0)) agent.navigation.goNear(floorBlock, 3)
-            agent.blockInteraction.interact(floorBlock)
+            val acted = agent.inventoryOps.withTemporaryItem(FLINT_AND_STEEL) {
+                agent.blockInteraction.interact(floorBlock)
+            }
+            if (acted == null) return fail("lost the flint_and_steel")
             val lit = awaitUntil(3_000) {
-                PortalGeometry.interiorPositions(anchor).any {
-                    world.getBlockState(it).block === Blocks.NETHER_PORTAL
+                onMainThread {
+                    PortalGeometry.interiorPositions(anchor).any {
+                        world.getBlockState(it).block === Blocks.NETHER_PORTAL
+                    }
                 }
             }
             if (lit) {
@@ -280,7 +290,7 @@ object DimensionTravel {
     ): String? {
         val short = count - agent.inventoryOps.countItem(id)
         if (short <= 0) return null
-        val r = obtainSub(id, short)
+        val r = obtainSub(id, count)
         log += "gather ${id.path} x$short (for the portal): ${r.lineSequence().first().trim()}"
         return if (agent.inventoryOps.countItem(id) >= count) null
         else "need $count ${id.path} for the portal and obtaining more failed: " +

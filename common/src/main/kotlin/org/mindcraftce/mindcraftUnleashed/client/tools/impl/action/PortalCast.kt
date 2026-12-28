@@ -1,6 +1,8 @@
 package org.mindcraftce.mindcraftUnleashed.client.tools.impl.action
 
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.registries.BuiltInRegistries
@@ -354,7 +356,11 @@ internal object PortalCast {
         } finally {
             val stray = activeWater
             if (stray != null) {
-                cleanup { recoverWater(agent, world, stray) }
+                if (currentCoroutineContext().isActive) {
+                    recoverWater(agent, world, stray, allowWalk = true)
+                } else {
+                    cleanup { recoverWater(agent, world, stray, allowWalk = false) }
+                }
             }
         }
 
@@ -372,9 +378,11 @@ internal object PortalCast {
         }
 
         for ((floorBlock, stand) in PortalCastGeometry.lightTargets(anchor, front)) {
-            if (!agent.inventoryOps.equip(FLINT_AND_STEEL)) return Result(blocker = "lost the flint_and_steel")
             goToStand(agent, stand)
-            agent.blockInteraction.interact(floorBlock, face = Direction.UP)
+            val acted = agent.inventoryOps.withTemporaryItem(FLINT_AND_STEEL) {
+                agent.blockInteraction.interact(floorBlock, face = Direction.UP)
+            }
+            if (acted == null) return Result(blocker = "lost the flint_and_steel")
             val lit = awaitUntil(3_000, 100) {
                 onMainThread { interior.any { world.getBlockState(it).`is`(Blocks.NETHER_PORTAL) } }
             }
@@ -490,10 +498,15 @@ internal object PortalCast {
         return false
     }
 
-    private suspend fun recoverWater(agent: Agent, world: Level, phase: PortalCastGeometry.WaterPhase) {
+    private suspend fun recoverWater(
+        agent: Agent,
+        world: Level,
+        phase: PortalCastGeometry.WaterPhase,
+        allowWalk: Boolean = true,
+    ) {
         if (!onMainThread { world.getFluidState(phase.waterCell).isSource && Hazards.isWater(world, phase.waterCell) }) return
         if (agent.inventoryOps.countItem(BUCKET) == 0) return
-        if (onMainThread { agent.client.player?.blockPosition() } != phase.stand) {
+        if (allowWalk && onMainThread { agent.client.player?.blockPosition() } != phase.stand) {
             agent.navigation.preservingFluids { agent.navigation.goTo(phase.stand, 15_000) }
             agent.building.centerOn(phase.stand)
         }
@@ -563,7 +576,7 @@ internal object PortalCast {
     ): String? {
         val short = count - agent.inventoryOps.countItem(id)
         if (short <= 0) return null
-        val r = obtainSub(id, short)
+        val r = obtainSub(id, count)
         log += "gather ${id.path} x$short (for the portal): ${r.lineSequence().first().trim()}"
         return if (agent.inventoryOps.countItem(id) >= count) null
         else "need $count ${id.path} for the portal and obtaining more failed: " +

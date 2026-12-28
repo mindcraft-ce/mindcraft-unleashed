@@ -8,6 +8,7 @@ import org.mindcraftce.mindcraftUnleashed.client.awaitUntil
 import org.mindcraftce.mindcraftUnleashed.client.compat.currentScreen
 import org.mindcraftce.mindcraftUnleashed.client.compat.showScreen
 import org.mindcraftce.mindcraftUnleashed.client.onMainThread
+import org.mindcraftce.mindcraftUnleashed.client.skills.PathResult
 import org.mindcraftce.mindcraftUnleashed.client.tools.Tool
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolParameter
 import org.mindcraftce.mindcraftUnleashed.core.tools.boolArg
@@ -33,20 +34,26 @@ object ActivateBlockTool : Tool {
         val (x, y, z) = args.coordsArg() ?: return "Invalid coordinates (need integer x, y, z)"
         val pos = BlockPos(x, y, z)
         val world = agent.client.level ?: return "Not connected"
-        if (world.getBlockState(pos).isAir) return "Nothing to activate at ($x, $y, $z)"
+        if (onMainThread { world.getBlockState(pos).isAir }) return "Nothing to activate at ($x, $y, $z)"
         val item = args.stringArg("item")?.takeIf { it.isNotBlank() }?.let(Identifier::parse)
-        if (item != null && !agent.inventoryOps.equip(item)) return "No '${idString(item)}' in inventory"
+        if (item != null && onMainThread { agent.inventoryOps.findItem(item) } == null) return "No '${idString(item)}' in inventory"
         val sneak = args.boolArg("sneak")
 
-        agent.navigation.goNear(pos, 2)
+        val nav = agent.navigation.goNear(pos, 2)
+        if (nav == PathResult.CANCELLED) return "Navigation to ($x, $y, $z) was cancelled before activating"
         val client = agent.client
         val before = onMainThread { client.currentScreen() }
-        val ok = agent.blockInteraction.useBlock(pos, sneak)
+        val ok = if (item != null) {
+            agent.inventoryOps.withTemporaryItem(item) { agent.blockInteraction.useBlock(pos, sneak) }
+                ?: return "No '${idString(item)}' in inventory"
+        } else {
+            agent.blockInteraction.useBlock(pos, sneak)
+        }
         val how = listOfNotNull(item?.let { "with ${idString(it)}" }, "sneaking".takeIf { sneak }).joinToString(" ")
         if (!ok) return "Could not reach the block at ($x, $y, $z) to activate it"
         val activated = "Activated block at ($x, $y, $z)${if (how.isEmpty()) "" else " $how"}"
         // a machine menu or custom screen can open a tick or two later and block movement, so report and close it
-        if (!awaitUntil(SCREEN_WAIT_MS) { client.currentScreen().let { it != null && it !== before } }) return activated
+        if (!awaitUntil(SCREEN_WAIT_MS) { onMainThread { client.currentScreen().let { it != null && it !== before } } }) return activated
         val opened = onMainThread {
             val screen = client.currentScreen() ?: return@onMainThread null
             val player = client.player

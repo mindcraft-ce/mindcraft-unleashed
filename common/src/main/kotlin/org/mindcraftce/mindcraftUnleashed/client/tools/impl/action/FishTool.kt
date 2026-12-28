@@ -14,6 +14,7 @@ import org.mindcraftce.mindcraftUnleashed.client.cleanup
 import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.skills.FishingBite
 import org.mindcraftce.mindcraftUnleashed.client.skills.InventorySnapshot
+import org.mindcraftce.mindcraftUnleashed.client.skills.PathResult
 import org.mindcraftce.mindcraftUnleashed.client.skills.nonEmptyStacks
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolCodes
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolParameter
@@ -63,58 +64,65 @@ object FishTool : TypedTool {
 
     internal suspend fun fish(agent: Agent, catches: Int, enough: () -> Boolean = { false }): ToolResult {
         val player = agent.client.player ?: return ToolResult.failed("Not connected", ToolCodes.NOT_CONNECTED)
-        if (!agent.inventoryOps.equip(ROD)) return ToolResult.failed(
+        if (onMainThread { agent.inventoryOps.findItem(ROD) } == null) return ToolResult.failed(
             "No fishing_rod in inventory: craft one (3 stick + 2 string) or obtain(\"fishing_rod\") first.", ToolCodes.MISSING_ITEM)
 
         var target = findCastTarget(agent) ?: return noWater()
         if (horizontal(onMainThread { player.blockPosition() }, target) > MAX_CAST) {
             val nav = agent.navigation.goNear(target, 3)
+            if (nav == PathResult.CANCELLED) {
+                return ToolResult.ofPath(nav, "Navigation to water at ${target.text()} was cancelled")
+            }
             target = findCastTarget(agent) ?: return noWater()
             if (horizontal(onMainThread { player.blockPosition() }, target) > MAX_CAST)
                 return ToolResult.ofPath(nav, "Couldn't get within casting range of the water at ${target.text()} " +
                     "(${agent.navigation.describeFailure(nav, "the water")}).")
         }
-        agent.inventoryOps.equip(ROD)
 
-        val before = InventorySnapshot.take(player)
+        val before = onMainThread { InventorySnapshot.take(player) }
         val start = System.currentTimeMillis()
         var caught = 0
         var casts = 0
         var idle = 0
         var misses = 0
         var stop: ToolResult? = null
-        try {
-            while (caught < catches && !enough() && System.currentTimeMillis() - start < SESSION_MS) {
-                if (!holdingRod(agent) && !agent.inventoryOps.equip(ROD)) {
-                    stop = ToolResult.failed("the fishing rod broke", ToolCodes.MISSING_ITEM)
-                    break
+        val fished = agent.inventoryOps.withTemporaryItem(ROD) {
+            try {
+                while (caught < catches && !enough() && System.currentTimeMillis() - start < SESSION_MS) {
+                    if (!holdingRod(agent) && !agent.inventoryOps.equip(ROD)) {
+                        stop = ToolResult.failed("the fishing rod broke", ToolCodes.MISSING_ITEM)
+                        break
+                    }
+                    casts++
+                    when (val cast = castAndWait(agent, aimAt(onMainThread { player.eyePosition }, target, MISS_OFFSETS[misses % MISS_OFFSETS.size]))) {
+                        Cast.Caught -> {
+                            caught++
+                            idle = 0
+                            misses = 0
+                        }
+                        Cast.Escaped -> idle = 0
+                        Cast.NoBite -> if (++idle >= 2) {
+                            stop = ToolResult.failed("no bite in ${BITE_WAIT_MS / 1000}s twice in a row. The water may be " +
+                                "too small or covered; try open water under the sky", ToolCodes.NO_PROGRESS)
+                        }
+                        Cast.MissedWater, Cast.Lost -> if (++misses >= MISS_OFFSETS.size) {
+                            stop = ToolResult.failed("the bobber kept missing the water at ${target.text()}: stand at the " +
+                                "edge facing open water", ToolCodes.UNREACHABLE)
+                        }
+                        is Cast.Hooked -> stop = ToolResult.failed("hooked a ${cast.entity} instead of a fish and reeled it " +
+                            "in. Move away from mobs and drops, then fish again", ToolCodes.HOOKED_ENTITY)
+                    }
+                    if (stop != null) break
                 }
-                casts++
-                when (val cast = castAndWait(agent, aimAt(onMainThread { player.eyePosition }, target, MISS_OFFSETS[misses % MISS_OFFSETS.size]))) {
-                    Cast.Caught -> {
-                        caught++
-                        idle = 0
-                        misses = 0
-                    }
-                    Cast.Escaped -> idle = 0
-                    Cast.NoBite -> if (++idle >= 2) {
-                        stop = ToolResult.failed("no bite in ${BITE_WAIT_MS / 1000}s twice in a row. The water may be " +
-                            "too small or covered; try open water under the sky", ToolCodes.NO_PROGRESS)
-                    }
-                    Cast.MissedWater, Cast.Lost -> if (++misses >= MISS_OFFSETS.size) {
-                        stop = ToolResult.failed("the bobber kept missing the water at ${target.text()}: stand at the " +
-                            "edge facing open water", ToolCodes.UNREACHABLE)
-                    }
-                    is Cast.Hooked -> stop = ToolResult.failed("hooked a ${cast.entity} instead of a fish and reeled it " +
-                        "in. Move away from mobs and drops, then fish again", ToolCodes.HOOKED_ENTITY)
-                }
-                if (stop != null) break
+            } finally {
+                cleanup { reelIn(agent) }
             }
-        } finally {
-            cleanup { reelIn(agent) }
+            true
         }
+        if (fished == null) return ToolResult.failed(
+            "No fishing_rod in inventory: craft one (3 stick + 2 string) or obtain(\"fishing_rod\") first.", ToolCodes.MISSING_ITEM)
 
-        val gains = InventorySnapshot.formatGains(InventorySnapshot.diff(before, InventorySnapshot.take(player)))
+        val gains = InventorySnapshot.formatGains(InventorySnapshot.diff(before, onMainThread { InventorySnapshot.take(player) }))
         val summary = "Fished at ${target.text()}: caught $caught in $casts cast${if (casts == 1) "" else "s"} ($gains)."
         return when {
             stop == null && (caught >= catches || enough()) -> ToolResult.ok(summary)
@@ -131,9 +139,9 @@ object FishTool : TypedTool {
 
     private suspend fun castAndWait(agent: Agent, aim: Vec3): Cast {
         val player = agent.client.player ?: return Cast.Lost
-        val held = onMainThread { player.inventory.nonEmptyTotal() }
+        val held = onMainThread { player.inventory.nonRodTotal() }
         agent.blockInteraction.useHeldItemLookingAt(aim)
-        if (!awaitUntil(1_000) { player.fishing != null }) return Cast.Lost
+        if (!awaitUntil(1_000) { onMainThread { player.fishing != null } }) return Cast.Lost
         val bite = FishingBite()
         val castAt = System.currentTimeMillis()
         while (true) {
@@ -151,7 +159,7 @@ object FishTool : TypedTool {
             }
             if (bite.sample(now, wet, dy)) {
                 reelIn(agent)
-                val got = awaitUntil(PICKUP_MS, 100) { player.inventory.nonEmptyTotal() > held }
+                val got = awaitUntil(PICKUP_MS, 100) { onMainThread { player.inventory.nonRodTotal() > held } }
                 return if (got) Cast.Caught else Cast.Escaped
             }
             if (!bite.landed && now - castAt > LAND_MS) {
@@ -171,7 +179,7 @@ object FishTool : TypedTool {
         val bobber = onMainThread { player.fishing?.position() } ?: return
         if (!holdingRod(agent)) return
         agent.blockInteraction.useHeldItemLookingAt(bobber)
-        awaitUntil(1_000) { player.fishing == null }
+        awaitUntil(1_000) { onMainThread { player.fishing == null } }
     }
 
     private suspend fun holdingRod(agent: Agent): Boolean =
@@ -206,7 +214,8 @@ object FishTool : TypedTool {
         return sqrt(dx * dx + dz * dz)
     }
 
-    private fun Inventory.nonEmptyTotal(): Int = nonEmptyStacks().sumOf { it.value.count }
+    private fun Inventory.nonRodTotal(): Int =
+        nonEmptyStacks().filter { !it.value.`is`(Items.FISHING_ROD) }.sumOf { it.value.count }
 
     private fun BlockPos.text() = "($x, $y, $z)"
 }

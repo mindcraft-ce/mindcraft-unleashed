@@ -6,6 +6,7 @@ import net.minecraft.resources.Identifier
 import net.minecraft.world.level.block.LiquidBlock
 import org.mindcraftce.mindcraftUnleashed.client.skills.CreativeSupply
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
+import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.skills.AcquisitionRegistry
 import org.mindcraftce.mindcraftUnleashed.client.skills.InventorySnapshot
 import org.mindcraftce.mindcraftUnleashed.client.skills.PathResult
@@ -68,17 +69,19 @@ object MineTool : TypedTool {
                 ". Get or craft the right tool first.", ToolCodes.MISSING_TOOL)
         }
         // baritone picks targets itself, so if the bot's own blocks of this type are around break picked ones instead
-        if (!breakPlaced && targetsNear(agent, blockNames, count).any { agent.blockInteraction.isOwnBlock(it) })
+        if (!breakPlaced && targetsNear(agent, blockNames, count).let { near ->
+                onMainThread { near.any { agent.blockInteraction.isOwnBlock(it) } }
+            })
             return mineTargeted(agent, blockNames, count, breakPlaced = false, creative = false)
         // related ores use the same tool so the first type stands in for the durability guess
         val durabilityNote = MiningDurability.outlook(agent, blockNames.first(), count)
 
-        val before = InventorySnapshot.take(player)
+        val before = onMainThread { InventorySnapshot.take(player) }
         val nav = if (blockNames.size == 1) agent.navigation.mineOutcome(blockNames.first(), count)
             else agent.navigation.mineMultipleOutcome(blockNames, count)
         val result = nav.result
         if (result != PathResult.CANCELLED && result != PathResult.NO_BARITONE) collectDrops(agent, MiningOutcome.dropsOf(blockNames))
-        val diff = InventorySnapshot.diff(before, InventorySnapshot.take(player))
+        val diff = InventorySnapshot.diff(before, onMainThread { InventorySnapshot.take(player) })
         val label = blockNames.joinToString("/")
 
         // baritone tunnels through other stuff so gains don't mean any target got mined
@@ -99,11 +102,11 @@ object MineTool : TypedTool {
     }
 
     private suspend fun targetsNear(agent: Agent, blockNames: List<String>, count: Int): List<BlockPos> {
-        val player = agent.client.player ?: return emptyList()
+        val origin = onMainThread { agent.client.player?.blockPosition() } ?: return emptyList()
         return blockNames.mapNotNull(Identifier::tryParse)
             .flatMap { agent.worldReader.findBlocksFast(it, count * 2 + 4, CREATIVE_RADIUS) }
             .map { BlockPos(it.x, it.y, it.z) }.distinct()
-            .sortedBy { it.distSqr(player.blockPosition()) }
+            .sortedBy { it.distSqr(origin) }
     }
 
     // for creative (blocks drop nothing so baritone never finishes) and when avoiding the bot's own blocks
@@ -113,9 +116,13 @@ object MineTool : TypedTool {
         val all = targetsNear(agent, blockNames, count)
         if (all.isEmpty()) return ToolResult.failed("No $label within $CREATIVE_RADIUS blocks", ToolCodes.NOT_FOUND)
         val level = agent.client.level ?: return ToolResult.failed("Not connected", ToolCodes.NOT_CONNECTED)
-        if (all.all { level.getBlockState(it).block is LiquidBlock }) return ToolResult.failed("$label is a fluid: it cannot be " +
+        val (allLiquid, own) = onMainThread {
+            val liq = all.all { level.getBlockState(it).block is LiquidBlock }
+            val ownList = if (breakPlaced) emptyList() else all.filter { agent.blockInteraction.isOwnBlock(it) }
+            liq to ownList
+        }
+        if (allLiquid) return ToolResult.failed("$label is a fluid: it cannot be " +
             "mined; pick it up with an empty bucket (useItemOnBlock with 'bucket') or cover it with a block", ToolCodes.BAD_ARGS)
-        val own = if (breakPlaced) emptyList() else all.filter { agent.blockInteraction.isOwnBlock(it) }
         val targets = all - own.toSet()
         if (targets.isEmpty()) {
             val p = own.first()
@@ -123,16 +130,21 @@ object MineTool : TypedTool {
                 else "the ${own.size} $label within $CREATIVE_RADIUS blocks (nearest at (${p.x}, ${p.y}, ${p.z})) were"
             return ToolResult.failed(PlacedBlocks.refusal(what), ToolCodes.OWN_BUILD)
         }
-        val before = InventorySnapshot.take(player)
+        val before = onMainThread { InventorySnapshot.take(player) }
         var broken = 0
+        var cancelled = false
         for (pos in targets) {
             if (broken >= count) break
             val world = agent.client.level ?: break
-            val state = world.getBlockState(pos)
+            val state = onMainThread { world.getBlockState(pos) }
             if (state.isAir || state.block is LiquidBlock) continue
-            agent.navigation.goNear(pos, 2)
+            val nav = agent.navigation.goNear(pos, 2)
+            if (nav == PathResult.CANCELLED) {
+                cancelled = true
+                break
+            }
             if (!creative) agent.inventoryOps.equipBestTool(state.block)
-            if (agent.blockInteraction.dig(pos) && world.getBlockState(pos).isAir) {
+            if (agent.blockInteraction.dig(pos) && onMainThread { world.getBlockState(pos).isAir }) {
                 agent.blockInteraction.forgetPlaced(pos)
                 broken++
             }
@@ -140,11 +152,13 @@ object MineTool : TypedTool {
         val spared = if (own.isEmpty()) "" else " (left ${own.size} $label you placed yourself standing)"
         val text = if (creative) "Broke $broken of $count $label$spared (creative mode: broken blocks drop nothing; take items with obtain)"
             else {
-                collectDrops(agent, MiningOutcome.dropsOf(blockNames))
-                val gains = InventorySnapshot.formatGains(InventorySnapshot.diff(before, InventorySnapshot.take(player)))
+                if (!cancelled) collectDrops(agent, MiningOutcome.dropsOf(blockNames))
+                val gains = InventorySnapshot.formatGains(InventorySnapshot.diff(before, onMainThread { InventorySnapshot.take(player) }))
                 "Mined $broken of $count $label$spared, gained $gains"
             }
         return when {
+            cancelled && broken > 0 -> ToolResult.partial("$text (cancelled).", ToolCodes.CANCELLED)
+            cancelled -> ToolResult.cancelled("Mining $label cancelled.")
             broken >= count -> ToolResult.ok(text)
             broken > 0 -> ToolResult.partial(text, ToolCodes.INCOMPLETE)
             else -> ToolResult.failed(text, ToolCodes.UNREACHABLE)

@@ -4,6 +4,7 @@ import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.Identifier
 import net.minecraft.world.entity.TamableAnimal
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
+import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolCodes
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolParameter
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolResult
@@ -44,18 +45,21 @@ object InteractEntityTool : TypedTool {
         val world = agent.client.level ?: return ToolResult.failed("Not connected", ToolCodes.NOT_CONNECTED)
         val player = agent.client.player ?: return ToolResult.failed("Not connected", ToolCodes.NOT_CONNECTED)
         val food = Identifier.parse(item)
-        if (!agent.inventoryOps.equip(food)) return ToolResult.failed("No '$item' in inventory", ToolCodes.MISSING_ITEM)
-        val targets = world.entitiesForRendering()
-            .filter { it != player && it.distanceToSqr(player) <= 1024.0 }
-            .filter { BuiltInRegistries.ENTITY_TYPE.getKey(it.type).path.equals(entityType, ignoreCase = true) }
-            .sortedBy { it.distanceToSqr(player) }
-            .take(2)
+        if (onMainThread { agent.inventoryOps.findItem(food) } == null) return ToolResult.failed("No '$item' in inventory", ToolCodes.MISSING_ITEM)
+        val targets = onMainThread {
+            world.entitiesForRendering()
+                .filter { it != player && !it.isRemoved && it.distanceToSqr(player) <= 1024.0 }
+                .filter { BuiltInRegistries.ENTITY_TYPE.getKey(it.type).path.equals(entityType, ignoreCase = true) }
+                .sortedBy { it.distanceToSqr(player) }
+                .take(2)
+        }
         if (targets.isEmpty()) return ToolResult.failed("No '$entityType' found nearby", ToolCodes.NOT_FOUND)
         var fed = 0
         for (t in targets) {
-            if (agent.inventoryOps.findItem(food) == null) break
-            agent.inventoryOps.equip(food)
-            if (agent.entityInteraction.approach(t) && agent.entityInteraction.interact(t)) fed++
+            if (onMainThread { agent.inventoryOps.findItem(food) } == null) break
+            if (!agent.entityInteraction.approach(t)) continue
+            val ok = agent.inventoryOps.withTemporaryItem(food) { agent.entityInteraction.interact(t) }
+            if (ok == true) fed++
         }
         return if (fed > 0) ToolResult.ok("Fed $item to $fed $entityType")
             else ToolResult.failed("Could not feed any $entityType", ToolCodes.ENGAGE_FAILED)
@@ -65,14 +69,14 @@ object InteractEntityTool : TypedTool {
         val entity = agent.worldReader.findNearestEntity(entityType)
             ?: return ToolResult.failed("No '$entityType' found nearby", ToolCodes.NOT_FOUND)
         val id = Identifier.parse(item)
+        if (onMainThread { agent.inventoryOps.findItem(id) } == null) return ToolResult.failed("No '$item' in inventory", ToolCodes.MISSING_ITEM)
         if (!agent.entityInteraction.approach(entity)) return ToolResult.failed("Could not reach $entityType", ToolCodes.UNREACHABLE)
-        fun tamed() = entity is TamableAnimal && entity.isTame
+        suspend fun tamed() = onMainThread { entity is TamableAnimal && entity.isTame }
         repeat(16) {
             if (tamed()) return ToolResult.ok("Tamed $entityType")
-            if (entity.isRemoved) return ToolResult.failed("$entityType is gone", ToolCodes.NOT_FOUND)
-            if (agent.inventoryOps.findItem(id) == null) return ToolResult.failed("Ran out of $item before taming", ToolCodes.MISSING_ITEM)
-            agent.inventoryOps.equip(id)
-            agent.entityInteraction.interact(entity)
+            if (onMainThread { entity.isRemoved }) return ToolResult.failed("$entityType is gone", ToolCodes.NOT_FOUND)
+            if (onMainThread { agent.inventoryOps.findItem(id) } == null) return ToolResult.failed("Ran out of $item before taming", ToolCodes.MISSING_ITEM)
+            agent.inventoryOps.withTemporaryItem(id) { agent.entityInteraction.interact(entity) }
         }
         return if (tamed()) ToolResult.ok("Tamed $entityType")
             else ToolResult.failed("Tried to tame $entityType but it didn't work (may need a different item)", ToolCodes.ENGAGE_FAILED)
@@ -86,11 +90,14 @@ object InteractEntityTool : TypedTool {
         useOnNearest(agent, "bucket", "cow", "No empty bucket in inventory", "Milked the cow", "Could not milk the cow")
 
     private suspend fun useOnNearest(agent: Agent, tool: String, entityType: String, noTool: String, ok: String, failed: String): ToolResult {
-        if (!agent.inventoryOps.equip(Identifier.parse(tool))) return ToolResult.failed(noTool, ToolCodes.MISSING_ITEM)
+        val toolId = Identifier.parse(tool)
+        if (onMainThread { agent.inventoryOps.findItem(toolId) } == null) return ToolResult.failed(noTool, ToolCodes.MISSING_ITEM)
         val entity = agent.worldReader.findNearestEntity(entityType)
             ?: return ToolResult.failed("No '$entityType' found nearby", ToolCodes.NOT_FOUND)
         if (!agent.entityInteraction.approach(entity)) return ToolResult.failed("Could not reach $entityType", ToolCodes.UNREACHABLE)
-        return if (agent.entityInteraction.interact(entity)) ToolResult.ok(ok) else ToolResult.failed(failed, ToolCodes.ENGAGE_FAILED)
+        val acted = agent.inventoryOps.withTemporaryItem(toolId) { agent.entityInteraction.interact(entity) }
+            ?: return ToolResult.failed(noTool, ToolCodes.MISSING_ITEM)
+        return if (acted) ToolResult.ok(ok) else ToolResult.failed(failed, ToolCodes.ENGAGE_FAILED)
     }
 
     private suspend fun mount(agent: Agent, entityType: String): ToolResult {

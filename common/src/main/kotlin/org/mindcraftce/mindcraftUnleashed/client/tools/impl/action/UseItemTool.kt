@@ -36,21 +36,32 @@ object UseItemTool : Tool {
 
         val client = agent.client
         val player = client.player ?: return "Not connected"
-        val heldStack = player.mainHandItem
-        val heldCount = heldStack.count
-        val isFood = heldStack.get(DataComponents.FOOD) != null
-        val usedItemName = itemName ?: heldStack.hoverName.string
-        val screenBefore = onMainThread { client.currentScreen() }
+        val (heldCount, isFood, usedItemName, screenBefore) = onMainThread {
+            val heldStack = player.mainHandItem
+            Quad(
+                heldStack.count,
+                heldStack.get(DataComponents.FOOD) != null,
+                itemName ?: heldStack.hoverName.string,
+                client.currentScreen()
+            )
+        }
 
         try {
             onMainThread { client.options.keyUse.isDown = true }
             val start = System.currentTimeMillis()
             if (isFood) {
                 // eating takes ~1.6s
+                var startedUsing = false
                 while (System.currentTimeMillis() - start < 4000) {
                     delay(100)
-                    val current = player.mainHandItem
-                    if (current.isEmpty || current.count < heldStack.count || !player.isUsingItem) break
+                    val done = onMainThread {
+                        if (player.isUsingItem) startedUsing = true
+                        val current = player.mainHandItem
+                        current.isEmpty || current.count < heldCount ||
+                            (startedUsing && !player.isUsingItem) ||
+                            (!startedUsing && System.currentTimeMillis() - start > 500)
+                    }
+                    if (done) break
                 }
             } else {
                 // hold a bit for bows/casting, stop early if a screen opens
@@ -81,4 +92,6 @@ object UseItemTool : Tool {
             "it was used up".takeIf { usedUp && !isFood },
         ).joinToString("; ", prefix = ": ").takeIf { it.length > 2 }.orEmpty()
     }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 }

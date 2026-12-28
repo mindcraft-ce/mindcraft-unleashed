@@ -68,13 +68,16 @@ object ProcessRunner {
                 log += "took ${idString(target)} x$n from slot ${stray.joinToString(",")}, not in the machine's outputSlots ${outputs.joinToString(",")}"
             }
         } finally {
-            cleanup(5_000) {
-                if (onMainThread { agent.client.player?.containerMenu === menu }) {
-                    val back = (machine.inputSlots.orEmpty() + machine.inputRoles?.values.orEmpty() + listOfNotNull(machine.fuelSlot)).distinct().ifEmpty { null }
-                    for ((item, _) in inputs) agent.menuOps.withdraw(menu, item, 64 * 9, back)
-                    if (machine.fuelSlot != null) agent.menuOps.withdraw(menu, null, 64, listOf(machine.fuelSlot))
-                    onMainThread { agent.client.player?.let { if (it.containerMenu === menu) it.closeContainer() } }
+            try {
+                cleanup(5_000) {
+                    if (onMainThread { agent.client.player?.containerMenu === menu }) {
+                        val back = (machine.inputSlots.orEmpty() + machine.inputRoles?.values.orEmpty() + listOfNotNull(machine.fuelSlot)).distinct().ifEmpty { null }
+                        for ((item, _) in inputs) agent.menuOps.withdraw(menu, item, 64 * 9, back)
+                        if (machine.fuelSlot != null) agent.menuOps.withdraw(menu, null, 64, listOf(machine.fuelSlot))
+                    }
                 }
+            } finally {
+                cleanup { onMainThread { agent.client.player?.let { if (it.containerMenu === menu) it.closeContainer() } } }
             }
         }
         val got = agent.inventoryOps.countItem(target) - before
@@ -84,7 +87,7 @@ object ProcessRunner {
     }
 
     private suspend fun locate(agent: Agent, machine: MachineDef, log: MutableList<String>, obtainItem: suspend (Identifier) -> String?): BlockPos? {
-        val me = agent.client.player?.blockPosition() ?: return null
+        val me = onMainThread { agent.client.player?.blockPosition() } ?: return null
         val found = machine.blocks.mapNotNull { Identifier.tryParse(it) }
             .flatMap { agent.worldReader.findBlocksFast(it, 4, FIND_RADIUS) }
             .minByOrNull { it.distSqr(me) }
@@ -104,7 +107,7 @@ object ProcessRunner {
         val slot = machine.fuelSlot ?: return null
         if (agent.menuOps.slots(menu).getOrNull(slot)?.isEmpty == false) return null
         val player = agent.client.player ?: return "Not connected"
-        val held = InventorySnapshot.takeByPath(player)
+        val held = onMainThread { InventorySnapshot.takeByPath(player) }
         val candidates = machine.fuel ?: FuelPolicy.preferenceOrder(held, emptyMap())
         for (name in candidates) {
             val id = Identifier.tryParse(name) ?: continue

@@ -475,7 +475,8 @@ object FluidLogistics {
                 for (spot in chosenSpots) {
                     if (filled >= targetCount) break
                     val nav = agent.navigation.goToOutcome(spot.stand, 60_000)
-                    if (nav.result == PathResult.CANCELLED && nav.cause?.kind == StopKind.HAZARD) {
+                    if (nav.result == PathResult.CANCELLED) {
+                        if (nav.cause?.kind != StopKind.HAZARD) return@preservingFluids filled
                         agent.modeRunner.awaitSafetyIdle()
                         onMainThread { agent.client.player?.blockPosition() }?.let {
                             agent.navigation.recordBlockHazardAbort(spot.stand, it, nav.cause)
@@ -584,9 +585,10 @@ object FluidLogistics {
             val dirs = listOf(160 to 0, 0 to 160)
             for ((dx, dz) in dirs) {
                 val here = onMainThread { agent.client.player?.blockPosition() } ?: break
-                agent.navigation.exploreUntilFoundOutcome(here.x + dx, here.z + dz, 60_000) {
+                val nav = agent.navigation.exploreUntilFoundOutcome(here.x + dx, here.z + dz, 60_000) {
                     hasNearbySourceFast(agent, Blocks.LAVA.defaultBlockState(), 32)
                 }
+                if (nav.result == PathResult.CANCELLED && nav.cause?.kind != StopKind.HAZARD) return initial
                 val found = findPools(agent, FluidKind.LAVA, radius = 96, desiredSources = desiredSources)
                 if (found.isNotEmpty()) return found
             }
@@ -604,31 +606,32 @@ object FluidLogistics {
         }
 
         var lateralShifts = 0
-        repeat(8) {
+        for (step in 0 until 8) {
             val cur = onMainThread { agent.client.player?.blockPosition() } ?: return emptyList()
             val local = findPools(agent, FluidKind.LAVA, radius = 64, desiredSources = desiredSources, yRange = (cur.y - 24)..(cur.y + 24))
             if (local.isNotEmpty()) return local
-            if (cur.y <= targetY + 4) return@repeat
+            if (cur.y <= targetY + 4) break
 
             val stageY = maxOf(targetY, cur.y - LAVA_STAGE_STEP)
             val recent = agent.navigation.recentYHazardAbort(stageY, cur)
             if (recent != null) {
-                if (++lateralShifts > 3) return@repeat
+                if (++lateralShifts > 3) break
                 shiftAwayFrom(agent, cur, recent.hazardPos, lateralShifts)
-                return@repeat
+                continue
             }
 
             val nav = agent.navigation.goToYLevelOutcome(stageY, 60_000)
+            if (nav.result == PathResult.CANCELLED && nav.cause?.kind != StopKind.HAZARD) return emptyList()
             val after = onMainThread { agent.client.player?.blockPosition() } ?: cur
             if (nav.result == PathResult.CANCELLED && nav.cause?.kind == StopKind.HAZARD) {
                 agent.modeRunner.awaitSafetyIdle()
                 agent.navigation.recordYHazardAbort(stageY, cur.y, after, nav.cause)
                 val opp = findPools(agent, FluidKind.LAVA, radius = 32, desiredSources = desiredSources, yRange = (after.y - 12)..(after.y + 12))
                 if (opp.isNotEmpty()) return opp
-                if (++lateralShifts > 3) return@repeat
+                if (++lateralShifts > 3) break
                 shiftAwayFrom(agent, after, nav.cause.pos ?: after, lateralShifts)
             } else if (nav.result != PathResult.SUCCESS && abs(after.y - cur.y) < 4) {
-                if (++lateralShifts > 3) return@repeat
+                if (++lateralShifts > 3) break
                 shiftAwayFrom(agent, after, after, lateralShifts)
             }
         }
@@ -638,9 +641,10 @@ object FluidLogistics {
 
         for ((dx, dz) in listOf(96 to 0, 0 to 96)) {
             val here = onMainThread { agent.client.player?.blockPosition() } ?: break
-            agent.navigation.exploreUntilFoundOutcome(here.x + dx, here.z + dz, 45_000) {
+            val nav = agent.navigation.exploreUntilFoundOutcome(here.x + dx, here.z + dz, 45_000) {
                 hasNearbySourceFast(agent, Blocks.LAVA.defaultBlockState(), 40)
             }
+            if (nav.result == PathResult.CANCELLED && nav.cause?.kind != StopKind.HAZARD) return emptyList()
             val found = findPools(agent, FluidKind.LAVA, radius = 128, desiredSources = desiredSources)
             if (found.isNotEmpty()) return found
         }

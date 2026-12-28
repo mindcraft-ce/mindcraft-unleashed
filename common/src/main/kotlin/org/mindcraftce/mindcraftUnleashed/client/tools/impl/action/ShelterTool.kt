@@ -44,7 +44,7 @@ object ShelterTool : Tool {
         val player = agent.client.player ?: return "Not connected"
         val world = agent.client.level ?: return "Not connected"
         val stay = args.boolArg("stay", default = true)
-        if (player.isPassenger) return "Can't build a shelter while riding something"
+        if (onMainThread { player.isPassenger }) return "Can't build a shelter while riding something"
         if (stay) {
             val skip = onMainThread {
                 when {
@@ -55,7 +55,7 @@ object ShelterTool : Tool {
             }
             if (skip != null) return skip
         }
-        nearestHostile(agent)?.let { (type, dist) ->
+        onMainThread { nearestHostile(agent) }?.let { (type, dist) ->
             return "Shelter not started: a $type is ${dist.toInt()} blocks away and would hit you while you dig. " +
                 "Fight it (huntEntity) or flee first, then shelter."
         }
@@ -192,13 +192,14 @@ object ShelterTool : Tool {
         val world = agent.client.level ?: return Pocket(true, "Shelter failed: not connected")
         centerOn(agent, feet)
         for (cell in plan.dig) {
-            agent.inventoryOps.equipBestTool(world.getBlockState(cell).block)
+            val block = onMainThread { world.getBlockState(cell).block }
+            agent.inventoryOps.equipBestTool(block)
             if (!agent.blockInteraction.dig(cell)) return Pocket(false, "could not dig (${cell.x}, ${cell.y}, ${cell.z})")
-            if (cell.y < feet.y && !awaitUntil(1_500, 50) { player.blockPosition().y <= cell.y })
+            if (cell.y < feet.y && !awaitUntil(1_500, 50) { onMainThread { player.blockPosition().y <= cell.y } })
                 return Pocket(false, "did not drop into the dug cell (${cell.x}, ${cell.y}, ${cell.z})")
         }
         if (plan.stand != feet) stepInto(agent, plan.stand, plan.seal)
-        if (player.blockPosition() != plan.stand) return Pocket(false, "could not get into the pocket")
+        if (onMainThread { player.blockPosition() != plan.stand }) return Pocket(false, "could not get into the pocket")
         val placed = placeAll(agent, plan.seal)
             ?: return Pocket(true, "Shelter failed: could not seal the ${plan.kind} pocket (no block placed)")
         return Pocket(true, "Dug a ${plan.kind} pocket and sealed it with $placed.")
@@ -214,8 +215,8 @@ object ShelterTool : Tool {
         val world = agent.client.level ?: return null
         val used = mutableMapOf<String, Int>()
         for (cell in cells) {
-            if (!world.getBlockState(cell).let { it.isAir || it.canBeReplaced() }) continue
-            val block = agent.building.shelterBlocks().firstOrNull()?.first ?: return null
+            if (!onMainThread { world.getBlockState(cell).let { it.isAir || it.canBeReplaced() } }) continue
+            val block = onMainThread { agent.building.shelterBlocks().firstOrNull()?.first } ?: return null
             if (!agent.inventoryOps.equip(block)) return null
             val deadline = System.currentTimeMillis() + 3_000
             while (System.currentTimeMillis() < deadline &&
@@ -232,14 +233,19 @@ object ShelterTool : Tool {
         val target = Vec3.atBottomCenterOf(cell)
         val deadline = System.currentTimeMillis() + 1_500
         while (System.currentTimeMillis() < deadline) {
-            val dx = target.x - player.x
-            val dz = target.z - player.z
-            if (dx * dx + dz * dz < 0.15 * 0.15) break
-            onMainThread {
-                player.yRot = yawToward(dx, dz)
-                agent.client.options.keyShift.isDown = true
-                agent.client.options.keyUp.isDown = true
+            val done = onMainThread {
+                val dx = target.x - player.x
+                val dz = target.z - player.z
+                if (dx * dx + dz * dz < 0.15 * 0.15) {
+                    true
+                } else {
+                    player.yRot = yawToward(dx, dz)
+                    agent.client.options.keyShift.isDown = true
+                    agent.client.options.keyUp.isDown = true
+                    false
+                }
             }
+            if (done) break
             delay(50)
         }
         onMainThread {
@@ -253,12 +259,15 @@ object ShelterTool : Tool {
         val target = Vec3.atBottomCenterOf(stand)
         val deadline = System.currentTimeMillis() + 2_000
         while (System.currentTimeMillis() < deadline) {
-            val clear = player.blockPosition() == stand && opening.none { PlacementCells.overlapsAny(it, listOf(player.boundingBox)) }
-            if (clear) break
-            onMainThread {
-                player.yRot = yawToward(target.x - player.x, target.z - player.z)
-                agent.client.options.keyUp.isDown = true
+            val clear = onMainThread {
+                val ok = player.blockPosition() == stand && opening.none { PlacementCells.overlapsAny(it, listOf(player.boundingBox)) }
+                if (!ok) {
+                    player.yRot = yawToward(target.x - player.x, target.z - player.z)
+                    agent.client.options.keyUp.isDown = true
+                }
+                ok
             }
+            if (clear) break
             delay(50)
         }
         onMainThread { agent.client.options.releaseMovementKeys() }

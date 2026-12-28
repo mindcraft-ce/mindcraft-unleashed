@@ -205,8 +205,9 @@ object Processes {
         }
         val cmd = listOf(
             java.toString(),
-            "-Xms8m", "-Xmx64m",
-            "-XX:+UseSerialGC", "-XX:+UseCompactObjectHeaders", "-XX:CICompilerCount=2",
+            "-Xms8m", "-Xmx48m", "-Xss256k",
+            "-XX:+UseSerialGC", "-XX:MaxNewSize=8m", "-XX:-ShrinkHeapInSteps",
+            "-XX:+UseCompactObjectHeaders", "-XX:TieredStopAtLevel=1", "-XX:CICompilerCount=1",
             "-Dmindcraft.home=${layout.home}",
             "-cp", System.getProperty("java.class.path"),
             MAIN,
@@ -218,6 +219,10 @@ object Processes {
     fun spawnDetached(cmd: List<String>, dir: Path, output: Path): Process {
         output.parent.toFile().mkdirs()
         return ProcessBuilder(cmd).directory(dir.toFile())
+            .also { pb ->
+                pb.environment().putIfAbsent("MALLOC_ARENA_MAX", "1")
+                pb.environment().putIfAbsent("MALLOC_TRIM_THRESHOLD_", "131072")
+            }
             .redirectInput(ProcessBuilder.Redirect.from(Hmc.nullFile()))
             .redirectErrorStream(true)
             .redirectOutput(output.toFile())

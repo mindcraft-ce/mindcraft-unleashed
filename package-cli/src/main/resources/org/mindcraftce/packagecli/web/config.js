@@ -1112,7 +1112,7 @@ function simpleView() {
     changed();
   });
   const game = card("game", "Game", "blue", "",
-    el("div", { class: "fgrid" }, el("div", { class: "f" }, el("div", { class: "fl" }, "Memory"), memory, el("div", { class: "fh", text: "the game's maximum heap, like 3G" })),
+    el("div", { class: "fgrid" }, el("div", { class: "f" }, el("div", { class: "fl" }, "Memory"), memory, el("div", { class: "fh", text: "the game's maximum heap, like 1G" })),
       el("div", { class: "f" }, el("div", { class: "fl" }, "Loader"), el("input", { value: (cfg.settings && cfg.settings.loader) || "", readonly: "" }))));
 
   return [ai, el("div", { class: "cfg-grid" }, server, persona), el("div", { class: "cfg-grid" }, behavior, voice), el("div", { class: "cfg-grid" }, budget, extras), game, unsafeCard()];
@@ -1304,7 +1304,7 @@ function extrasAdvanced() {
   };
   return [
     sec("game", "Game", "memory and loader",
-      el("div", { class: "fgrid" }, el("div", { class: "f" }, el("div", { class: "fl", text: "Memory" }), memory, el("div", { class: "fh", text: "maximum heap, like 3G" })),
+      el("div", { class: "fgrid" }, el("div", { class: "f" }, el("div", { class: "fl", text: "Memory" }), memory, el("div", { class: "fh", text: "maximum heap, like 1G" })),
         el("div", { class: "f" }, el("div", { class: "fl", text: "Folder" }), el("input", { value: (cfg.settings && cfg.settings.dir) || "", readonly: "" })))),
     sec("env", "Bot variables", "bots/" + cfg.bot + "/.env, read through env: references; wins over the package's",
       cfgEnv.box, el("div", { class: "row" }, el("button", { type: "button", class: "btn mini", text: "Add variable", onclick: () => cfgEnv.addRow() })),

@@ -204,7 +204,7 @@ class WebServer(
                         req.str("server")?.ifBlank { null },
                         req.str("apiBind")?.ifBlank { null } ?: "127.0.0.1",
                         req.int("apiPort"),
-                        req.str("memory")?.ifBlank { null } ?: "3G",
+                        req.str("memory")?.ifBlank { null } ?: "1G",
                         offline = req.bool("offline") == true,
                     )
                 })

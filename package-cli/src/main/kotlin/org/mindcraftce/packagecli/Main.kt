@@ -17,7 +17,7 @@ val USAGE = """
       setup [--yes] [--loader fabric|neoforge|all]
                                  check Java and the pack's checksums, install the game through HeadlessMc
       bot add <name> [--loader fabric|neoforge] [--server host[:port]] [--api-bind <addr>]
-                     [--api-port <port>] [--memory 3G] [--offline]
+                     [--api-port <port>] [--memory 1G] [--offline]
                                  create bots/<name>/ with its config, .env and HeadlessMc profile
       bot login <name>           log the bot's Minecraft account in (Microsoft device code)
       bot remove <name> [--yes]  delete the bot's folder and account
@@ -142,7 +142,7 @@ fun run(argv: List<String>): Int {
                 val name = a.positional.getOrNull(1) ?: throw UsageException("bot add <name>")
                 c.botAdd(name, a.value("--loader") ?: "fabric", a.value("--server"), a.value("--api-bind") ?: "127.0.0.1",
                     a.value("--api-port")?.let { it.toIntOrNull() ?: throw UsageException("--api-port needs a number") },
-                    a.value("--memory") ?: "3G", a.has("--offline"))
+                    a.value("--memory") ?: "1G", a.has("--offline"))
             }
             "login" -> {
                 a.only()
@@ -176,14 +176,14 @@ fun run(argv: List<String>): Int {
         "research" -> when (a.positional.firstOrNull()) {
             "add" -> {
                 a.only("--loader", "--memory")
-                c.researchAdd(a.value("--loader"), a.value("--memory") ?: "2G")
+                c.researchAdd(a.value("--loader"), a.value("--memory") ?: "1536M")
             }
             "deep" -> {
                 a.only("--stop")
                 val mod = a.positional.getOrNull(1) ?: throw UsageException("research deep <mod> [--stop]")
                 c.researchDeep(mod, a.has("--stop"))
             }
-            else -> throw UsageException("research add [--loader fabric|neoforge] [--memory 2G] | research deep <mod> [--stop]")
+            else -> throw UsageException("research add [--loader fabric|neoforge] [--memory 1536M] | research deep <mod> [--stop]")
         }
         "start" -> {
             a.only("--all", "--wait", "--timeout")

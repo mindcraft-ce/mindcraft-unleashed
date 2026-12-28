@@ -4,12 +4,16 @@
   "package": "org.mindcraftce.mindcraftUnleashed.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "BlockEntityRenderDispatcherMixin",
     "BlockStateModelLoaderMixin",
+    "ClientBootstrapMixin",
     "ClientItemInfoLoaderMixin",
     "ClientLevelMixin",
     "CloudRendererMixin",
     "ConnectionMixin",
     "DataFixersMixin",
+    "EntityModelSetMixin",
+    "EntityRenderDispatcherMixin",
     "FontManagerMixin",
     "GameNarratorMixin",
     "GameRendererMixin",
@@ -29,7 +33,9 @@
     "SoundManagerMixin",
     "SpriteLoaderMixin",
     "StagingBufferMixin",
-    "TextureManagerMixin"
+    "TextureManagerMixin",
+    "UtilMixin",
+    "ViewAreaMixin"
   ],
   "injectors": { "defaultRequire": 1 }
 }

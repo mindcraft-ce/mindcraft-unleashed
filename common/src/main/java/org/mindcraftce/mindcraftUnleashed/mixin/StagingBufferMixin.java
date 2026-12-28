@@ -12,7 +12,12 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
  */
 @Mixin(StagingBuffer.class)
 public abstract class StagingBufferMixin {
-    @ModifyVariable(method = "create", at = @At("HEAD"), argsOnly = true, index = 2)
+    @ModifyVariable(
+        method = "create(Ljava/lang/String;Lcom/mojang/renderpearl/api/device/GpuDevice;I)Lcom/mojang/blaze3d/vertex/StagingBuffer;",
+        at = @At("HEAD"),
+        argsOnly = true,
+        index = 2
+    )
     private static int mindcraftUnleashed$shrinkHeadlessStagingBuffer(int size) {
         return HeadlessRuntime.isHeadless() ? Math.min(size, 1024) : size;
     }

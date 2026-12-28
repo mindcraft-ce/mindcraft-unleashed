@@ -1,11 +1,14 @@
 package org.mindcraftce.mindcraftUnleashed.mixin;
 
+import net.minecraft.client.model.geom.EntityModelSet;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.model.BlockModel;
 import net.minecraft.client.resources.model.ModelManager;
 import net.minecraft.client.resources.model.UnbakedModel;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.level.block.state.BlockState;
+import org.mindcraftce.mindcraftUnleashed.client.opt.HeadlessEntityModels;
 import org.mindcraftce.mindcraftUnleashed.client.opt.HeadlessRuntime;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -41,6 +44,22 @@ public abstract class ModelManagerMixin {
     ) {
         if (HeadlessRuntime.isHeadless()) {
             cir.setReturnValue(Map.of());
+        }
+    }
+
+    @Inject(method = "lambda$reload$0", at = @At("HEAD"), cancellable = true)
+    private void mindcraftUnleashed$skipHeadlessBuiltInBlockModels(
+        CallbackInfoReturnable<Map<BlockState, BlockModel.Unbaked>> cir
+    ) {
+        if (HeadlessRuntime.isHeadless()) {
+            cir.setReturnValue(Map.of());
+        }
+    }
+
+    @Inject(method = "lambda$entityModels$0", at = @At("HEAD"), cancellable = true)
+    private void mindcraftUnleashed$supplyLazyEntityModels(CallbackInfoReturnable<EntityModelSet> cir) {
+        if (HeadlessRuntime.isHeadless() && HeadlessEntityModels.isRequested()) {
+            cir.setReturnValue(HeadlessEntityModels.getOrBuild());
         }
     }
 }

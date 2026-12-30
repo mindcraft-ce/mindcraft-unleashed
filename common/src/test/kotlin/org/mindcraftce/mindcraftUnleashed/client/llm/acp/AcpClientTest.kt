@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
 import org.mindcraftce.mindcraftUnleashed.core.config.LlmConfig
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.ChatMessage
+import org.mindcraftce.mindcraftUnleashed.core.llm.model.FunctionCall
+import org.mindcraftce.mindcraftUnleashed.core.llm.model.ToolCall
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -127,6 +129,24 @@ class AcpClientTest {
         fresh.chatCompletion(listOf(system, ChatMessage("user", "a")))
         val again = fresh.chatCompletion(listOf(system, ChatMessage("user", "a"), ChatMessage("assistant", "x"), ChatMessage("user", "MARKER_B")))
         assertTrue(again.content!!.startsWith("sessions=2;") && "MARKER_SYS" in again.content, again.content)
+    }
+
+    @Test
+    fun keptSessionIsNotSentItsOwnMcpResults() = runBlocking {
+        val client = AcpClient(config("count"), cwdOverride = workDir, lane = "mcp-results")
+        fun called(id: String) = listOf(ToolCall(id, function = FunctionCall("say", "{}")))
+        val one = ChatMessage("user", "MARKER_ONE")
+        val first = client.chatCompletion(listOf(one, ChatMessage("user", "status")))
+        val second = client.chatCompletion(listOf(
+            one,
+            ChatMessage("assistant", first.content, toolCalls = called("mcp-1")),
+            ChatMessage("tool", "MARKER_OWN", toolCallId = "mcp-1", name = "say"),
+            ChatMessage("assistant", "MARKER_OTHER_MODEL", toolCalls = called("mcp-2")),
+            ChatMessage("tool", "MARKER_OTHER_RESULT", toolCallId = "mcp-2", name = "say"),
+            ChatMessage("user", "MARKER_TWO"),
+        ))
+        assertTrue(second.content!!.startsWith("sessions=1;"), second.content)
+        assertTrue(second.content.endsWith("seen=MARKER_OTHER_MODEL,MARKER_OTHER_RESULT,MARKER_TWO"), second.content)
     }
 
     @Test

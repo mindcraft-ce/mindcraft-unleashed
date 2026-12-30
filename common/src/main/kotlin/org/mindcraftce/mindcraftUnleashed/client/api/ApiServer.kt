@@ -51,4 +51,17 @@ private class AgentMcpExecutor(private val agent: Agent) : McpToolExecutor {
 
     override suspend fun execute(name: String, argsJson: String): String =
         agent.taskLoop.runExternalToolCall(name, parseToolArgs(argsJson))
+
+    override fun forLane(lane: String): McpToolExecutor = if (lane == "brain") BrainMcpExecutor(agent) else this
+}
+
+// both loops have tools like captureView under one name, so the lane decides whose tool runs
+private class BrainMcpExecutor(private val agent: Agent) : McpToolExecutor {
+    override val perTurnCap: Int get() = agent.config.behavior.maxCommandsPerResponse
+
+    override fun schemas(allowed: Set<String>?): List<ToolSchema> =
+        agent.brainToolSchemas().filter { allowed == null || it.function.name in allowed }
+
+    override suspend fun execute(name: String, argsJson: String): String =
+        agent.brain.runExternalToolCall(name, parseToolArgs(argsJson))
 }

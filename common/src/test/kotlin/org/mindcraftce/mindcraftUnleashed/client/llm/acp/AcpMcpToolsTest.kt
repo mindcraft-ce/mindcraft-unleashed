@@ -40,6 +40,8 @@ class AcpMcpToolsTest {
                     ToolSchema(function = ToolFunction(name, "test tool",
                         buildJsonObject { put("type", "object") }))
                 }
+        val brain by lazy { RecordingExecutor() }
+        override fun forLane(lane: String): McpToolExecutor = if (lane == "brain") brain else this
         override suspend fun execute(name: String, argsJson: String): String {
             calls.add(name to argsJson)
             return "did:$name:$argsJson"
@@ -94,6 +96,27 @@ class AcpMcpToolsTest {
         assertEquals(1, response.externalToolCalls)
         assertEquals(listOf("echoTool" to """{"msg":"hi"}"""), executor.calls)
         assertFalse(McpToolBridge.isOpenWindowTool("echoTool"))
+    }
+
+    @Test
+    fun brainLaneToolCallsGoToTheBrainExecutor() = runBlocking {
+        val config = LlmConfig(
+            provider = "acp",
+            acpCommand = fakeAgentCommand(),
+            acpExposeTools = true,
+            timeoutSeconds = 30,
+        )
+        val response = AcpClient(config, cwdOverride = workDir, lane = "brain").chatCompletion(
+            messages = listOf(ChatMessage("user", "do the thing")),
+            tools = schemasFor("echoTool"),
+        )
+        assertFalse(response.isError, "unexpected error: ${response.content}")
+        assertEquals(listOf("echoTool" to """{"msg":"hi"}"""), executor.brain.calls)
+        assertTrue(executor.calls.isEmpty())
+
+        // a request without tools (research) must not reach the brain's
+        val plain = AcpClient(config, cwdOverride = workDir, lane = "brain").chatCompletion(listOf(ChatMessage("user", "hi")))
+        assertEquals("mcp:no-server-advertised", plain.content)
     }
 
     @Test

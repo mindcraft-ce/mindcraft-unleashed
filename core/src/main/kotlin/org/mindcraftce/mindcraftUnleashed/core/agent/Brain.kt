@@ -1,17 +1,24 @@
 package org.mindcraftce.mindcraftUnleashed.core.agent
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.mindcraftce.mindcraftUnleashed.core.api.BrainEvent
 import org.mindcraftce.mindcraftUnleashed.core.decision.DecisionService
 import org.mindcraftce.mindcraftUnleashed.core.llm.BudgetedLlmClient
+import org.mindcraftce.mindcraftUnleashed.core.llm.LlmClient
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.ChatMessage
+import org.mindcraftce.mindcraftUnleashed.core.llm.model.FunctionCall
+import org.mindcraftce.mindcraftUnleashed.core.llm.model.LlmResponse
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.ToolCall
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.Usage
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolParser
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolSpec
 import org.mindcraftce.mindcraftUnleashed.core.tools.parseToolArgs
 import org.mindcraftce.mindcraftUnleashed.core.tools.stringArg
+import org.mindcraftce.mindcraftUnleashed.core.vision.CaptureViewSpec
 import org.slf4j.LoggerFactory
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -69,6 +76,15 @@ class Brain<T : ToolSpec>(
         private set
     private val pendingDriveThought = AtomicReference<String?>(null)
     private val recentSocialLog = ArrayDeque<String>()
+
+    // an acp agent runs its tools over mcp while the model request is still open
+    private class OpenRequest(val reason: String, val turnStartedAt: Long, val startedInRecovery: Boolean, val generation: Int) {
+        val lock = Mutex()
+        val ran = mutableListOf<Pair<ToolCall, String>>()
+        @Volatile var open = true
+        var yielded = false
+    }
+    @Volatile private var openRequest: OpenRequest? = null
 
     fun currentGeneration(): Int = generation.get()
 
@@ -454,8 +470,26 @@ class Brain<T : ToolSpec>(
             var activeLlm = agent.brainLlmFor(demand, hasVisionFrame = hasFrame)
             var useNativeTools = agent.brainNativeToolCallsFor(demand, hasVisionFrame = hasFrame)
             val onToken: (String) -> Unit = { agent.events.emit("brain_token", mapOf("text" to it), replay = false) }
-            var response = activeLlm.chatCompletion(messages, tools = if (useNativeTools) agent.brainToolSchemas() else null, onToken = onToken)
-            if (response.isError && response.finishReason != BudgetedLlmClient.PAUSED && activeDemand != ModelDemand.FULL) {
+            val external = mutableListOf<Pair<ToolCall, String>>()
+            var preemptedMidTurn = false
+            suspend fun ask(client: LlmClient, native: Boolean): LlmResponse {
+                val request = OpenRequest(reason, turnStartedAt, startedInRecovery, turnGeneration)
+                openRequest = request
+                try {
+                    return client.chatCompletion(messages, tools = if (native) agent.brainToolSchemas() else null, onToken = onToken)
+                } finally {
+                    openRequest = null
+                    request.open = false
+                    // a call that is still running belongs to this request, wait for it
+                    request.lock.withLock {
+                        external += request.ran
+                        preemptedMidTurn = request.yielded
+                    }
+                }
+            }
+            var response = ask(activeLlm, useNativeTools)
+            // a turn whose external tools already ran must not be replayed on another model
+            if (response.isError && response.finishReason != BudgetedLlmClient.PAUSED && activeDemand != ModelDemand.FULL && external.isEmpty()) {
                 val excluded = setOfNotNull(activeModelId)
                 val escalatedId = agent.brainModelIdFor(ModelDemand.FULL, hasVisionFrame = hasFrame, excludeModelIds = excluded)
                 if (escalatedId != null && escalatedId != activeModelId) {
@@ -470,11 +504,16 @@ class Brain<T : ToolSpec>(
                     activeModelId = escalatedId
                     activeLlm = agent.brainLlmFor(ModelDemand.FULL, hasVisionFrame = hasFrame, excludeModelIds = excluded)
                     useNativeTools = agent.brainNativeToolCallsFor(ModelDemand.FULL, hasVisionFrame = hasFrame, excludeModelIds = excluded)
-                    response = activeLlm.chatCompletion(messages, tools = if (useNativeTools) agent.brainToolSchemas() else null, onToken = onToken)
+                    response = ask(activeLlm, useNativeTools)
                 }
             }
             lastDemand = activeDemand
             lastModelId = activeModelId
+            for ((call, result) in external) {
+                executed += call.function.name
+                if (isPlayerHandled(call.function.name, result)) playerHandled = true
+            }
+            if (external.isNotEmpty()) recordToolExchange(response.content.takeUnless { response.isError }, external, turnGeneration)
             if (response.finishReason == BudgetedLlmClient.PAUSED) break
 
             llmCalls++
@@ -497,12 +536,12 @@ class Brain<T : ToolSpec>(
                 agent.events.emit("brain_thinking", mapOf("content" to it))
             }
 
-            var actedTool = false
-            var preemptedMidTurn = false
+            // the agent already saw its results, only a captured frame needs another request
+            var actedTool = external.any { it.first.function.name == CaptureViewSpec.name }
 
             if (response.toolCalls.isNullOrEmpty()) {
                 response.content?.let { text ->
-                    if (!addAssistantReply(text, expectedGeneration = turnGeneration)) {
+                    if (external.isEmpty() && !addAssistantReply(text, expectedGeneration = turnGeneration)) {
                         discarded = true
                         return@let
                     }
@@ -672,6 +711,23 @@ class Brain<T : ToolSpec>(
         agent.goalManager.getAllGoals().joinToString("|") { g ->
             "${g.id}:${g.status}:${g.progressLog.size}:${g.subGoals.joinToString(",") { "${it.id}=${it.status}" }}"
         }
+
+    // tool calls coming from an acp agent over mcp
+    suspend fun runExternalToolCall(name: String, args: Map<String, Any?>): String {
+        val refused = "Error: this Brain turn is over, so '$name' was not run. Finish your reply now."
+        val request = openRequest ?: return refused
+        return request.lock.withLock {
+            if (!request.open || request.generation != generation.get()) return refused
+            val result = execBrainTool(name, args, request.reason, request.turnStartedAt)
+            val id = "mcp-" + UUID.randomUUID().toString().replace("-", "")
+            request.ran += ToolCall(id, function = FunctionCall(name, argsToJson(args))) to result
+            if (name == QUICK_ACTION && shouldYieldAfterQuickAction(result, request.turnStartedAt, request.startedInRecovery)) {
+                request.yielded = true
+                request.open = false
+            }
+            result
+        }
+    }
 
     private suspend fun execBrainTool(name: String, args: Map<String, Any?>, reason: String, turnStartedAt: Long): String {
         val tool = agent.findBrainTool(name) ?: return "Unknown brain tool: $name"

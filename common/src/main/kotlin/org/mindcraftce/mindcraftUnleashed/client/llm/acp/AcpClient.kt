@@ -247,12 +247,17 @@ class AcpClient(
             val same = prints.zip(kept.sent).takeWhile { (a, b) -> a == b }.size
             if (same >= kept.sent.size - 1 && same > 0 && prints.size > same) {
                 kept.sent = prints
-                val delta = messages.drop(same).dropWhile { it.role == "assistant" && it.content?.trim() == kept.lastReply?.trim() }
+                val fresh = messages.drop(same)
+                // the session already knows its own reply and the results it got over mcp
+                val own = fresh.firstOrNull { it.role == "assistant" && it.content?.trim() == kept.lastReply?.trim() }
+                val ownCalls = own?.toolCalls.orEmpty().map { it.id }
+                val delta = fresh.filterNot { it === own || it.toolCallId in ownCalls }
                 if (delta.isNotEmpty()) return kept to delta
             }
         }
         drop(key)
-        val window = if (config.acpExposeTools) McpToolBridge.openWindow(toolNames).also {
+        // the brain client also answers requests outside a decision turn (research), those pass no tools
+        val window = if (config.acpExposeTools && (toolNames != null || lane != "brain")) McpToolBridge.openWindow(toolNames, lane).also {
             if (it == null && !warnedAboutBridgeDown) {
                 warnedAboutBridgeDown = true
                 logger.warn("$tag: acpExposeTools=true but the MCP bridge is not attached (api.enabled=false or agent not started); the agent gets no tools")

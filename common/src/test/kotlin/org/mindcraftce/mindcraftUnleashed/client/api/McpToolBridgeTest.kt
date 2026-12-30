@@ -11,8 +11,12 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.ToolFunction
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.ToolSchema
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 
 class McpToolBridgeTest {
 
@@ -138,6 +142,34 @@ class McpToolBridgeTest {
         val window = McpToolBridge.openWindow(null)!!
         val response = McpToolBridge.handleMessage(window.token, rpc(1, "resources/list"))!!
         assertEquals("-32601", response["error"]!!.jsonObject["code"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    @Timeout(20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun callQueuedFromAnEarlierPromptIsNotRun() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val ran = CopyOnWriteArrayList<String>()
+        McpToolBridge.attach(object : McpToolExecutor by executor {
+            override fun forLane(lane: String) = this
+            override suspend fun execute(name: String, argsJson: String): String {
+                ran += name
+                entered.countDown()
+                release.await()
+                return "ok"
+            }
+        }, port = 8081, authKey = "")
+        val window = McpToolBridge.openWindow(null)!!
+        val first = CompletableFuture.supplyAsync { callTool(window.token, 1, "echoA") }
+        entered.await()
+        val queued = CompletableFuture.supplyAsync { callTool(window.token, 2, "echoB") }
+        while (window.running.get() < 2) Thread.sleep(5)
+        McpToolBridge.pause(window)
+        McpToolBridge.rearm(window)
+        release.countDown()
+        assertEquals("ok", first.get())
+        assertTrue("window is closed" in queued.get())
+        assertEquals(listOf("echoA"), ran)
     }
 
     @Test

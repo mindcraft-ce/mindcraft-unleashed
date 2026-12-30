@@ -81,6 +81,7 @@ public final class org/mindcraftce/mindcraftUnleashed/core/agent/Brain {
 	public final fun ranWithinMs (J)Z
 	public final fun reset ()V
 	public final fun restoreSummary (Ljava/lang/String;)V
+	public final fun runExternalToolCall (Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun shutdown ()V
 	public final fun start ()V
 	public final fun tick ()V

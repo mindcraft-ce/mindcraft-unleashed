@@ -11,7 +11,13 @@ import org.mindcraftce.headlessmc.Platform
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.io.path.createDirectories
+import kotlin.io.path.readBytes
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
 
 class AcpAgentsTest {
     @TempDir lateinit var tmp: Path
@@ -44,6 +50,42 @@ class AcpAgentsTest {
         val path = AcpAgents.withPath(layout, mapOf("Path" to "/usr/bin"))["Path"]!!
         assertEquals(AcpAgents.bin(layout).toString(), path.split(File.pathSeparator).first())
         assertTrue(path.endsWith("/usr/bin"))
+    }
+
+    // the archive is already in agents/downloads, so nothing is fetched
+    private fun installFrom(archive: Path, cmd: String): Layout {
+        val layout = Layout(tmp.resolve("home"))
+        val downloads = layout.home.resolve("agents/downloads").createDirectories()
+        Files.copy(archive, downloads.resolve(archive.fileName))
+        val sha = MessageDigest.getInstance("SHA-256").digest(archive.readBytes()).joinToString("") { "%02x".format(it) }
+        val json = """{"agents": [{"id": "agent", "version": "2", "distribution": {"binary": {"${AcpAgents.registryPlatform()}":
+            {"archive": "https://example.invalid/${archive.fileName}", "cmd": "./$cmd", "sha256": "$sha"}}}}]}"""
+        AcpAgents.install(layout, "agent", "run_agent", {}) { json }
+        return layout
+    }
+
+    @Test
+    fun installsTarGzAgents() {
+        val src = tmp.resolve("src").createDirectories()
+        src.resolve("antigravity").writeText("binary")
+        val archive = tmp.resolve("cli.tar.gz")
+        assertEquals(0, ProcessBuilder("tar", "-czf", archive.toString(), "-C", src.toString(), "antigravity").start().waitFor())
+        val dir = installFrom(archive, "antigravity").home.resolve("agents/agent")
+        assertEquals("binary", dir.resolve("antigravity").readText())
+        assertTrue(Files.isExecutable(dir.resolve("antigravity")))
+    }
+
+    @Test
+    fun failedInstallKeepsTheOldAgent() {
+        val old = tmp.resolve("home/agents/agent").createDirectories().resolve("antigravity")
+        old.writeText("old")
+        val zip = tmp.resolve("cli.zip")
+        ZipOutputStream(Files.newOutputStream(zip)).use {
+            it.putNextEntry(ZipEntry("antigravity/"))
+            it.closeEntry()
+        }
+        assertThrows<PackageException> { installFrom(zip, "antigravity") }
+        assertEquals("old", old.readText())
     }
 
     @Test

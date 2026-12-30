@@ -19,14 +19,12 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.zip.ZipInputStream
 import kotlin.io.path.createDirectories
-import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.writeText
 
@@ -85,16 +83,18 @@ object AcpAgents {
         if (!b.archive.startsWith("https://")) throw PackageException("$agentId: the registry's download is not https (${b.archive})")
         log("$agentId ${b.version} for ${registryPlatform()}: ${b.archive}")
         val agents = layout.home.resolve("agents")
-        val zip = Downloads.verified(b.archive, b.sha256, agents.resolve("downloads").resolve(b.archive.substringAfterLast('/')), log)
+        val archive = Downloads.verified(b.archive, b.sha256, agents.resolve("downloads").resolve(b.archive.substringAfterLast('/')), log)
         log("sha256 matches the registry")
         val dir = agents.resolve(agentId)
-        val staging = agents.resolve("$agentId.part")
+        val staging = agents.resolve("$agentId.part").toAbsolutePath().normalize()
         staging.toFile().deleteRecursively()
-        unzip(zip, staging)
+        staging.createDirectories()
+        Temurin.unpack(archive, staging)
+        val cmd = staging.resolve(b.cmd.removePrefix("./")).normalize()
+        if (!cmd.startsWith(staging) || !cmd.isRegularFile()) throw PackageException("$agentId: ${b.cmd} is not in the download")
         dir.toFile().deleteRecursively()
         Files.move(staging, dir)
         val exe = dir.resolve(b.cmd.removePrefix("./")).normalize()
-        if (!exe.startsWith(dir) || !exe.exists()) throw PackageException("$agentId: ${b.cmd} is not in the download")
         // zip entries lose exec bits and the agent runs helper binaries inside its dir
         dir.toFile().walk().filter { it.isFile }.forEach { it.setExecutable(true) }
         dir.resolve("VERSION").writeText(b.version + "\n")
@@ -106,25 +106,9 @@ object AcpAgents {
             script.toFile().setExecutable(true)
             log("Installed $agentId ${b.version}: $launcher runs $exe")
         } else log("Installed $agentId ${b.version} in $dir (on the bots' PATH)")
-        // downloads are a few hundred mb, drop the zip once unpacked
-        Files.deleteIfExists(zip)
+        // downloads are a few hundred mb, drop the archive once unpacked
+        Files.deleteIfExists(archive)
         return b.version
-    }
-
-    private fun unzip(zip: Path, into: Path) {
-        into.createDirectories()
-        val root = into.toAbsolutePath().normalize()
-        ZipInputStream(Files.newInputStream(zip)).use { z ->
-            generateSequence { z.nextEntry }.forEach { e ->
-                val target = root.resolve(e.name).normalize()
-                if (!target.startsWith(root)) throw PackageException("${zip.fileName}: entry ${e.name} points outside its folder")
-                if (e.isDirectory) target.createDirectories()
-                else {
-                    target.parent.createDirectories()
-                    Files.copy(z, target, StandardCopyOption.REPLACE_EXISTING)
-                }
-            }
-        }
     }
 
     private fun get(url: String): String {

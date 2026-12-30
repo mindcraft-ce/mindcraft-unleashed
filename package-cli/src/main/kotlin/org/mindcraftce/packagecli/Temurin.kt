@@ -86,7 +86,7 @@ object Temurin {
         return parse(response.body())
     }
 
-    private fun unpack(archive: Path, into: Path) {
+    internal fun unpack(archive: Path, into: Path) {
         if (archive.name.endsWith(".zip")) {
             ZipInputStream(Files.newInputStream(archive)).use { zip ->
                 generateSequence { zip.nextEntry }.forEach { entry ->

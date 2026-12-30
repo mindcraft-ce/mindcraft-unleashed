@@ -17,9 +17,12 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
-import java.nio.file.AccessDeniedException
+import java.nio.file.DirectoryNotEmptyException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.LinkedBlockingQueue
@@ -39,7 +42,36 @@ object AcpAgents {
     fun bin(layout: Layout): Path = layout.home.resolve("agents").resolve("bin")
 
     internal fun pathEnv(vars: Map<String, String>): String? =
-        vars.entries.firstOrNull { it.key.equals("PATH", ignoreCase = true) }?.value
+        vars.entries.lastOrNull { it.key.equals("PATH", ignoreCase = true) }?.value
+
+    internal fun pathExtEnv(vars: Map<String, String>): String? =
+        vars.entries.lastOrNull { it.key.equals("PATHEXT", ignoreCase = true) }?.value
+
+    internal fun mergeEnv(
+        base: Map<String, String>,
+        vararg overrides: Map<String, String>,
+        windows: Boolean = Platform.current().windows,
+    ): Map<String, String> {
+        if (!windows) {
+            val out = LinkedHashMap(base)
+            for (o in overrides) out.putAll(o)
+            return out
+        }
+        val out = LinkedHashMap<String, String>()
+        val keysByLower = HashMap<String, String>()
+        fun putAllCaseInsensitive(m: Map<String, String>) {
+            for ((k, v) in m) {
+                val low = k.lowercase()
+                val existing = keysByLower[low]
+                if (existing != null && existing != k) out.remove(existing)
+                keysByLower[low] = k
+                out[k] = v
+            }
+        }
+        putAllCaseInsensitive(base)
+        for (o in overrides) putAllCaseInsensitive(o)
+        return out
+    }
 
     fun pathDirs(layout: Layout, platform: Platform = Platform.current()): List<Path> {
         val agents = layout.home.resolve("agents")
@@ -47,16 +79,18 @@ object AcpAgents {
         val own = if (platform.windows) agents.listDirectoryEntries().filter {
             val name = it.fileName.toString()
             it.isDirectory() && name !in setOf("bin", "downloads") && !name.endsWith(".part") && !name.endsWith(".old")
-        } else emptyList()
+        }.sortedBy { it.fileName.toString() } else emptyList()
         return listOf(bin(layout)).filter { it.isDirectory() } + own
     }
 
     fun withPath(layout: Layout, vars: Map<String, String>, platform: Platform = Platform.current(), pathSeparator: String = File.pathSeparator): Map<String, String> {
         val dirs = pathDirs(layout, platform)
         if (dirs.isEmpty()) return vars
-        val key = vars.keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
+        val matchingKeys = vars.keys.filter { it.equals("PATH", ignoreCase = true) }
+        val key = matchingKeys.lastOrNull() ?: "PATH"
         val old = vars[key].orEmpty()
-        return vars + (key to (dirs.map { it.toString() } + listOfNotNull(old.ifEmpty { null })).joinToString(pathSeparator))
+        val base = if (platform.windows && matchingKeys.size > 1) vars.filterKeys { !it.equals("PATH", ignoreCase = true) } else vars
+        return base + (key to (dirs.map { it.toString() } + listOfNotNull(old.ifEmpty { null })).joinToString(pathSeparator))
     }
 
     fun registryPlatform(p: Platform = Platform.current()): String {
@@ -96,6 +130,11 @@ object AcpAgents {
         fetch: (String) -> String = ::get,
         platform: Platform = Platform.current(),
     ): String {
+        if (agentId.isBlank() || '/' in agentId || '\\' in agentId || agentId == "." || agentId == ".." ||
+            agentId.any { it == '\r' || it == '\n' || it == '\u0000' }
+        ) {
+            throw PackageException("invalid agent id '$agentId'")
+        }
         log("Reading the ACP registry ($REGISTRY)")
         val regPlatform = registryPlatform(platform)
         val b = build(fetch(REGISTRY), agentId, regPlatform)
@@ -103,55 +142,58 @@ object AcpAgents {
         val relCmd = relativeCmd(b.cmd)
         val relPath = runCatching { Path.of(relCmd) }.getOrNull()
         if (relCmd.isEmpty() || relPath == null || relPath.isAbsolute || Regex("^[A-Za-z]:").containsMatchIn(relCmd) ||
-            b.cmd.any { it == '\r' || it == '\n' } || b.args.any { a -> a.any { it == '\r' || it == '\n' } } ||
+            b.cmd.any { it == '\r' || it == '\n' || it == '\u0000' } || b.args.any { a -> a.any { it == '\r' || it == '\n' || it == '\u0000' } } ||
             (platform.windows && (b.cmd.contains('"') || b.args.any { '"' in it }))
         ) {
             throw PackageException("$agentId: invalid command in registry (${b.cmd})")
         }
         if (launcher.isBlank() || '/' in launcher || '\\' in launcher || launcher == "." || launcher == ".." ||
-            launcher.any { it == '\r' || it == '\n' || it == '"' }
+            launcher.any { it == '\r' || it == '\n' || it == '\u0000' || it == '"' }
         ) {
             throw PackageException("$agentId: invalid launcher name '$launcher'")
         }
-        log("$agentId ${b.version} for $regPlatform: ${b.archive}")
         val agents = layout.home.resolve("agents")
-        val downloadName = downloadFileName(b.archive, relCmd, agentId)
-        val archive = Downloads.verified(b.archive, b.sha256, agents.resolve("downloads").resolve(downloadName), log)
-        log("sha256 matches the registry")
         val dir = agents.resolve(agentId).toAbsolutePath().normalize()
         val staging = agents.resolve("$agentId.part").toAbsolutePath().normalize()
+        val cmd = staging.resolve(relPath).normalize()
+        if (!cmd.startsWith(staging) || cmd == staging) {
+            throw PackageException("$agentId: ${b.cmd} escapes the agent folder")
+        }
+        val downloadName = downloadFileName(b.archive, relCmd, agentId)
+        val archiveKind = isArchive(downloadName)
+        if (!archiveKind && !isPlainExecutable(downloadName, cmd.fileName.toString())) {
+            throw PackageException("$agentId: unsupported download format ($downloadName)")
+        }
+        log("$agentId ${b.version} for $regPlatform: ${b.archive}")
+        val archive = Downloads.verified(b.archive, b.sha256, agents.resolve("downloads").resolve(downloadName), log)
+        log("sha256 matches the registry")
         // a tar can hold links, the path version deletes the link and not what it points to
         staging.deleteRecursively()
         staging.createDirectories()
         try {
-            val cmd = staging.resolve(relPath).normalize()
-            if (!cmd.startsWith(staging) || cmd == staging) {
-                throw PackageException("$agentId: ${b.cmd} escapes the agent folder")
+            if (archiveKind) {
+                Temurin.unpack(archive, staging)
+            } else {
+                cmd.parent.createDirectories()
+                Files.copy(archive, cmd)
             }
-            val fileName = archive.fileName.toString()
-            when {
-                isArchive(fileName) -> Temurin.unpack(archive, staging)
-                isPlainExecutable(fileName, cmd.fileName.toString()) -> {
-                    cmd.parent.createDirectories()
-                    Files.copy(archive, cmd)
-                }
-                else -> throw PackageException("$agentId: unsupported download format ($fileName)")
+            if (!cmd.startsWith(staging) || !cmd.isRegularFile() || !cmd.toRealPath().startsWith(staging.toRealPath())) {
+                throw PackageException("$agentId: ${b.cmd} is not in the download")
             }
-            if (!cmd.startsWith(staging) || !cmd.isRegularFile()) throw PackageException("$agentId: ${b.cmd} is not in the download")
-            replaceDir(staging, dir, agents.resolve("$agentId.old").toAbsolutePath().normalize())
+            // zip entries lose exec bits and the agent runs helper binaries inside its dir
+            Files.walk(staging).use { files -> files.filter { it.isRegularFile(LinkOption.NOFOLLOW_LINKS) }.forEach { it.toFile().setExecutable(true) } }
+            staging.resolve("VERSION").writeText(b.version + "\n")
+            replaceDir(staging, dir, agents.resolve("$agentId.old").toAbsolutePath().normalize(), agentId)
         } catch (e: Exception) {
             runCatching { staging.deleteRecursively() }
             throw e
         }
         val exe = dir.resolve(relPath).normalize()
-        // zip entries lose exec bits and the agent runs helper binaries inside its dir
-        Files.walk(dir).use { files -> files.filter { it.isRegularFile(LinkOption.NOFOLLOW_LINKS) }.forEach { it.toFile().setExecutable(true) } }
-        dir.resolve("VERSION").writeText(b.version + "\n")
         val bin = bin(layout).toAbsolutePath().normalize().createDirectories()
         val script = writeLauncher(bin, launcher, agentId, b.version, exe, b.args, platform)
         log("Installed $agentId ${b.version}: ${script.fileName} runs $exe")
-        // downloads are a few hundred mb, drop the archive once unpacked
-        Files.deleteIfExists(archive)
+        // downloads are a few hundred mb, drop the archive once unpacked (ignore transient locks on windows)
+        runCatching { Files.deleteIfExists(archive) }
         return b.version
     }
 
@@ -161,13 +203,18 @@ object AcpAgents {
         return rel
     }
 
+    private fun sanitizeFileName(raw: String): String? {
+        val cleaned = raw.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1F]"), "_").trim().trimEnd('.')
+        return cleaned.takeIf { it.isNotBlank() && it != "." && it != ".." }
+    }
+
     private fun downloadFileName(url: String, relCmd: String, agentId: String): String {
         val fromUrl = runCatching { URI.create(url).path }.getOrNull()
             ?.substringAfterLast('/')
             ?.substringAfterLast('\\')
-            ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+            ?.let(::sanitizeFileName)
         if (fromUrl != null) return fromUrl
-        return relCmd.substringAfterLast('/').takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "$agentId.bin"
+        return sanitizeFileName(relCmd.substringAfterLast('/')) ?: "${sanitizeFileName(agentId) ?: "agent"}.bin"
     }
 
     internal fun isArchive(name: String): Boolean {
@@ -180,35 +227,42 @@ object AcpAgents {
     internal fun isPlainExecutable(archiveName: String, cmdName: String): Boolean {
         val lower = archiveName.lowercase()
         if (lower.endsWith(".exe")) return true
-        val unsupported = listOf(".msi", ".dmg", ".pkg", ".deb", ".rpm", ".appimage", ".7z", ".rar", ".cab", ".gz", ".bz2", ".xz")
+        val unsupported = listOf(".msi", ".dmg", ".pkg", ".deb", ".rpm", ".appimage", ".7z", ".rar", ".cab", ".gz", ".bz2", ".xz", ".zst")
         if (unsupported.any { lower.endsWith(it) }) return false
-        return archiveName.equals(cmdName, ignoreCase = true) || '.' !in archiveName
+        if (archiveName.equals(cmdName, ignoreCase = true) || '.' !in archiveName) return true
+        // versioned raw Unix binaries (e.g. agent-v1.6.2-linux-x64) have dots in the version rather than a file extension
+        val tail = lower.substringAfterLast('.')
+        return tail.any { it == '-' || it == '_' }
     }
 
     @OptIn(ExperimentalPathApi::class)
-    private fun replaceDir(staging: Path, dir: Path, backup: Path) {
-        backup.deleteRecursively()
-        val hadOld = Files.exists(dir, LinkOption.NOFOLLOW_LINKS)
-        if (hadOld) moveWithRetry(dir, backup)
+    private fun replaceDir(staging: Path, dir: Path, backup: Path, agentId: String) {
         try {
-            moveWithRetry(staging, dir)
-        } catch (e: Exception) {
-            if (hadOld && !Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
-                runCatching { moveWithRetry(backup, dir) }
+            backup.deleteRecursively()
+            val hadOld = Files.exists(dir, LinkOption.NOFOLLOW_LINKS)
+            if (hadOld) moveWithRetry(dir, backup)
+            try {
+                moveWithRetry(staging, dir)
+            } catch (e: Exception) {
+                if (hadOld && !Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+                    runCatching { moveWithRetry(backup, dir) }
+                }
+                throw e
             }
-            throw e
+            if (hadOld) runCatching { backup.deleteRecursively() }
+        } catch (e: FileSystemException) {
+            throw PackageException("$agentId: could not replace $dir (close any running bots or agents using it and try again): ${e.message}")
         }
-        if (hadOld) runCatching { backup.deleteRecursively() }
     }
 
     private fun moveWithRetry(from: Path, to: Path) {
-        // a virus scanner on windows can hold freshly written files open for a bit
+        // a virus scanner on windows can hold freshly written files open (AccessDeniedException or ERROR_SHARING_VIOLATION FileSystemException)
         for (attempt in 1..5) {
             try {
                 Files.move(from, to)
                 return
-            } catch (e: AccessDeniedException) {
-                if (attempt == 5) throw e
+            } catch (e: FileSystemException) {
+                if (e is NoSuchFileException || e is FileAlreadyExistsException || e is DirectoryNotEmptyException || attempt == 5) throw e
                 Thread.sleep(1_000L * attempt)
             }
         }
@@ -217,6 +271,9 @@ object AcpAgents {
     private val SAFE_CMD_ARG = Regex("^[A-Za-z0-9._:/-]+$")
 
     internal fun cmdArg(arg: String): String {
+        if (arg.any { it == '\r' || it == '\n' || it == '\u0000' || it == '"' }) {
+            throw IllegalArgumentException("Windows launcher argument cannot contain quotes, NUL, or newlines")
+        }
         if (arg.isNotEmpty() && SAFE_CMD_ARG.matches(arg)) return arg
         val sb = StringBuilder(arg.length + 2)
         sb.append('"')
@@ -264,42 +321,50 @@ object AcpAgents {
             val exeName = exe.fileName.toString()
             val invoke = if (exeName.endsWith(".cmd", ignoreCase = true) || exeName.endsWith(".bat", ignoreCase = true)) "call $target" else target
             val parts = (listOf(invoke) + args.map(::cmdArg) + "%*").joinToString(" ")
-            script.writeText("@echo off\r\nsetlocal disabledelayedexpansion\r\nREM $header\r\n$parts\r\n")
+            writeAtomically(script, "@echo off\r\nsetlocal disabledelayedexpansion\r\nREM $header\r\n$parts\r\n")
             return script
         }
         val script = bin.resolve(launcher)
         val quoted = (listOf(exe.toString()) + args).joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
-        script.writeText("#!/bin/sh\n# $header\nexec $quoted \"\$@\"\n")
+        writeAtomically(script, "#!/bin/sh\n# $header\nexec $quoted \"\$@\"\n")
         script.toFile().setExecutable(true)
         return script
     }
 
-    // on windows, ProcessBuilder/CreateProcess only appends .exe (not PATHEXT) and needs cmd.exe /d /c call for .cmd/.bat launchers
+    private val allowAmbiguousCommands: Boolean
+        get() = !"false".equals(System.getProperty("jdk.lang.Process.allowAmbiguousCommands", "true"), ignoreCase = true)
+
+    // on windows, ProcessBuilder/CreateProcess only appends .exe (not PATHEXT) and needs cmd.exe /d /c @ for .cmd/.bat launchers
     internal fun processCommand(
         command: List<String>,
         env: Map<String, String>,
         windows: Boolean = Platform.current().windows,
         pathSeparator: String = File.pathSeparator,
+        allowAmbiguous: Boolean = allowAmbiguousCommands,
     ): List<String> {
         if (!windows || command.isEmpty()) return command
-        val pathExt = env.entries.firstOrNull { it.key.equals("PATHEXT", ignoreCase = true) }?.value
-            ?: System.getenv("PATHEXT")
+        val pathExt = pathExtEnv(env) ?: if (Platform.current().windows) System.getenv("PATHEXT") else null
         val resolved = Checks.which(command.first(), pathEnv(env), windows = true, pathSeparator = pathSeparator, pathExt = pathExt)
             ?.toString() ?: command.first()
         val args = command.drop(1)
         if (!resolved.endsWith(".cmd", ignoreCase = true) && !resolved.endsWith(".bat", ignoreCase = true)) {
             return listOf(resolved) + args
         }
-        val comspec = env.entries.firstOrNull { it.key.equals("ComSpec", ignoreCase = true) }?.value?.takeIf { it.isNotBlank() }
+        val comspec = env.entries.lastOrNull { it.key.equals("ComSpec", ignoreCase = true) }?.value
+            ?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotBlank() }
+            ?: (if (Platform.current().windows) System.getenv("ComSpec")?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotBlank() } else null)
             ?: "cmd.exe"
-        return listOf(comspec, "/d", "/c", "call", quoteForCmdCall(resolved)) + args.map(::quoteForCmdCall)
+        return listOf(comspec, "/d", "/c", "@", quoteForCmd(resolved, alwaysQuote = true, allowAmbiguous = allowAmbiguous)) +
+            args.map { quoteForCmd(it, alwaysQuote = false, allowAmbiguous = allowAmbiguous) }
     }
 
-    private fun quoteForCmdCall(arg: String): String {
+    internal fun quoteForCmd(arg: String, alwaysQuote: Boolean = false, allowAmbiguous: Boolean = allowAmbiguousCommands): String {
+        if (arg.any { it == '\r' || it == '\n' || it == '\u0000' || it == '"' }) {
+            throw IllegalArgumentException("Windows .cmd/.bat argument cannot contain quotes, NUL, or newlines")
+        }
         if (arg.isEmpty()) return "\"\""
-        if ('"' in arg) return arg
-        if (arg.none { it.isWhitespace() || it in "&|<>()^;,=!" }) return arg
-        val trailing = arg.takeLastWhile { it == '\\' }.length
+        if (!alwaysQuote && arg.none { it.isWhitespace() || it in "&|<>()^;,=!" }) return arg
+        val trailing = if (allowAmbiguous) arg.takeLastWhile { it == '\\' }.length else 0
         return "\"$arg${"\\".repeat(trailing)}\""
     }
 
@@ -339,12 +404,12 @@ object AcpAgents {
                 put("params", params)
             }
             out.write(req.toString())
-            out.newLine()
+            out.write("\n")
             out.flush()
             while (true) {
                 val left = deadline - System.currentTimeMillis()
                 if (left <= 0 || !proc.isAlive && lines.isEmpty()) throw PackageException("the agent did not answer $method" + if (!proc.isAlive) " (it exited with ${proc.exitValue()})" else "")
-                val line = lines.poll(left, TimeUnit.MILLISECONDS) ?: continue
+                val line = lines.poll(minOf(left, 250L), TimeUnit.MILLISECONDS) ?: continue
                 val msg = runCatching { PkgJson.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
                 val mid = (msg["id"] as? JsonPrimitive)?.content
                 if (msg["method"] != null && mid != null) {
@@ -361,7 +426,7 @@ object AcpAgents {
                         )
                     }
                     out.write(reply.toString())
-                    out.newLine()
+                    out.write("\n")
                     out.flush()
                     continue
                 }
@@ -479,8 +544,9 @@ object AcpAgents {
 
     fun signedIn(providerId: String, env: Map<String, String>): Boolean? {
         val path = pathEnv(env)
+        val pathExt = pathExtEnv(env)
         fun run(vararg cmd: String): Pair<Int, String>? {
-            val exe = Checks.which(cmd[0], path) ?: return null
+            val exe = Checks.which(cmd[0], path, pathExt = pathExt) ?: return null
             return runCatching {
                 val p = ProcessBuilder(processCommand(listOf(exe.toString()) + cmd.drop(1), env))
                     .redirectErrorStream(true)
@@ -492,6 +558,8 @@ object AcpAgents {
                     .start()
                 val out = p.inputStream.bufferedReader().readText()
                 if (!p.waitFor(20, TimeUnit.SECONDS)) {
+                    runCatching { p.toHandle().descendants().toList().reversed() }.getOrDefault(emptyList())
+                        .forEach { runCatching { it.destroyForcibly() } }
                     p.destroyForcibly()
                     return null
                 }

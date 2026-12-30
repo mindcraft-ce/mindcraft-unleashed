@@ -158,7 +158,7 @@ class AcpAgentsTest {
 
         val procCmd = AcpAgents.processCommand(listOf("agy_acp_server"), env, windows = true, pathSeparator = ";")
         assertEquals(
-            listOf("C:\\Windows\\System32\\cmd.exe", "/d", "/c", "call", "\"${launcher.toAbsolutePath().normalize()}\""),
+            listOf("C:\\Windows\\System32\\cmd.exe", "/d", "/c", "@", "\"${launcher.toAbsolutePath().normalize()}\""),
             procCmd,
         )
     }
@@ -213,6 +213,42 @@ class AcpAgentsTest {
         val launcher = AcpAgents.bin(layout).resolve("duo")
         assertTrue(launcher.exists())
         assertTrue(launcher.readText().contains("'acp' \"\$@\""))
+
+        // versioned raw Unix binary name containing dots in the version (not a file extension)
+        val versioned = tmp.resolve("agent-v1.6.2-linux-x64")
+        versioned.writeText("#!/bin/sh\necho v2\n")
+        val vLayout = installFrom(versioned, cmd = "./agent", args = listOf("acp"), agentId = "ver-agent", launcher = "ver_agent", platform = linux)
+        assertEquals("#!/bin/sh\necho v2\n", vLayout.home.resolve("agents/ver-agent/agent").readText())
+    }
+
+    @Test
+    fun sanitizesDownloadFileNamesAndHandlesQueryStrings() {
+        val win = Platform("windows", "x64")
+        val layout = Layout(tmp.resolve("sanitized-home"))
+        val downloads = layout.home.resolve("agents/downloads").createDirectories()
+        val cached = downloads.resolve("cli_1.6.2.exe")
+        cached.writeText("MZ-sanitized")
+        val sha = MessageDigest.getInstance("SHA-256").digest(cached.readBytes()).joinToString("") { "%02x".format(it) }
+        val json = """{"agents": [{"id": "antigravity-acp", "version": "1.6.2", "distribution": {"binary": {"windows-x86_64":
+            {"archive": "https://example.invalid/dl/cli:1.6.2.exe?token=abc&sig=1", "cmd": "./cli_windows_x64.exe", "sha256": "$sha", "args": ["acp"]}}}}]}"""
+        AcpAgents.install(layout, "antigravity-acp", "agy_acp_server", {}, { json }, win)
+        assertEquals("MZ-sanitized", layout.home.resolve("agents/antigravity-acp/cli_windows_x64.exe").readText())
+        assertTrue(AcpAgents.bin(layout).resolve("agy_acp_server.cmd").exists())
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    fun rejectsSymlinkedCmdEscapingAgentFolder() {
+        val outside = tmp.resolve("outside-bin").also { it.writeText("secret") }
+        val src = tmp.resolve("evil-src").createDirectories()
+        Files.createSymbolicLink(src.resolve("antigravity"), outside)
+        val archive = tmp.resolve("evil.tar.gz")
+        assertEquals(0, ProcessBuilder("tar", "-czf", archive.toString(), "-C", src.toString(), "antigravity").start().waitFor())
+        val home = tmp.resolve("home-symlink")
+        val old = home.resolve("agents/agent").createDirectories().resolve("antigravity")
+        old.writeText("old")
+        assertThrows<PackageException> { installFrom(archive, "./antigravity", home = home) }
+        assertEquals("old", old.readText())
     }
 
     @Test
@@ -246,16 +282,54 @@ class AcpAgentsTest {
         assertEquals("\"a&b\"", AcpAgents.cmdArg("a&b"))
         assertEquals("\"C:\\dir\\\\\"", AcpAgents.cmdArg("C:\\dir\\"))
         assertEquals("\"\"", AcpAgents.cmdArg(""))
+        assertThrows<IllegalArgumentException> { AcpAgents.cmdArg("a\"b") }
+        assertThrows<IllegalArgumentException> { AcpAgents.cmdArg("a\nb") }
+        assertEquals("\"C:\\my dir\\\\\"", AcpAgents.quoteForCmd("C:\\my dir\\", allowAmbiguous = true))
+        assertEquals("\"C:\\my dir\\\"", AcpAgents.quoteForCmd("C:\\my dir\\", allowAmbiguous = false))
+        assertThrows<IllegalArgumentException> { AcpAgents.quoteForCmd("a\" & calc") }
     }
 
     @Test
-    fun windowsWhichPrefersPathextOverExtensionlessShims() {
+    fun windowsWhichPrefersPathextHandlesQuotedPathAndIgnoresUnrunnableShims() {
         val dir = tmp.resolve("npm").createDirectories()
         dir.resolve("claude-agent-acp").writeText("#!/bin/sh\n")
         val cmd = dir.resolve("claude-agent-acp.cmd")
         cmd.writeText("@echo off\r\n")
         assertEquals(cmd, Checks.which("claude-agent-acp", dir.toString(), windows = true, pathSeparator = ";", pathExt = ".COM;.EXE;.BAT;.CMD"))
         assertEquals(cmd, Checks.which(dir.resolve("claude-agent-acp").toString(), "", windows = true, pathSeparator = ";", pathExt = ".COM;.EXE;.BAT;.CMD"))
+
+        // lone extensionless sh shim or .js file in an earlier dir must not shadow a real .cmd/.exe in a later quoted dir
+        val unixDir = tmp.resolve("git-usr-bin").createDirectories()
+        unixDir.resolve("mycli").writeText("#!/bin/sh\n")
+        unixDir.resolve("mycli.js").writeText("console.log(1)\n")
+        val quotedDir = tmp.resolve("Program Files;v2").createDirectories()
+        val realExe = quotedDir.resolve("mycli.exe").also { it.writeText("MZ") }
+        assertEquals(null, Checks.which("mycli", unixDir.toString(), windows = true, pathSeparator = ";", pathExt = ".COM;.EXE;.BAT;.CMD;.JS;.VBS"))
+        assertEquals(realExe, Checks.which("mycli", "$unixDir;\"$quotedDir\"", windows = true, pathSeparator = ";", pathExt = "JS;EXE;CMD"))
+
+        // firstWord handles quotes and tabs
+        assertEquals("C:\\My Agents\\agy.cmd", Checks.firstWord("\"C:\\My Agents\\agy.cmd\" --acp"))
+        assertEquals("agy_acp_server", Checks.firstWord("agy_acp_server\t--acp"))
+    }
+
+    @Test
+    fun windowsEnvMergeAndWithPathDeduplicatePathCasing() {
+        val win = Platform("windows", "x64")
+        val layout = Layout(tmp.resolve("win-env"))
+        AcpAgents.bin(layout).createDirectories()
+        val merged = AcpAgents.mergeEnv(
+            mapOf("Path" to "C:\\Windows", "ComSpec" to "C:\\Windows\\System32\\cmd.exe"),
+            mapOf("PATH" to "C:\\Custom"),
+            windows = true,
+        )
+        assertEquals(1, merged.keys.count { it.equals("PATH", ignoreCase = true) })
+        assertEquals("C:\\Custom", AcpAgents.pathEnv(merged))
+
+        // even if a map somehow has both Path and PATH, withPath deduplicates on Windows and prepends agents/bin
+        val dup = linkedMapOf("Path" to "C:\\Windows", "PATH" to "C:\\Custom")
+        val withAgents = AcpAgents.withPath(layout, dup, platform = win, pathSeparator = ";")
+        assertEquals(1, withAgents.keys.count { it.equals("PATH", ignoreCase = true) })
+        assertEquals("${AcpAgents.bin(layout)};C:\\Custom", AcpAgents.pathEnv(withAgents))
     }
 
     @Test

@@ -19,7 +19,7 @@ import kotlin.io.path.writeText
 class Launch(val command: List<String>, val env: Map<String, String>, val api: BotConfig.Api, val warnings: List<String>) {
     companion object {
         fun variables(layout: Layout, bot: BotDir, base: Map<String, String> = System.getenv()): Map<String, String> =
-            AcpAgents.withPath(layout, base + DotEnv.read(layout.envFile) + DotEnv.read(bot.env))
+            AcpAgents.withPath(layout, AcpAgents.mergeEnv(base, DotEnv.read(layout.envFile), DotEnv.read(bot.env)))
 
         fun api(layout: Layout, bot: BotDir): BotConfig.Api {
             val vars = variables(layout, bot)

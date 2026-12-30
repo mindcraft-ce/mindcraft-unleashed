@@ -10,6 +10,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import org.mindcraftce.headlessmc.Platform
 import org.mindcraftce.packagecli.BotConfig.at
 import org.mindcraftce.packagecli.BotConfig.set
 import java.net.URI
@@ -226,14 +227,18 @@ class ConfigEdit(private val layout: Layout, private val bot: BotDir) {
         val p = ConfigSchema.provider(provider ?: s("provider") ?: "")?.takeIf { it.kind == "acp" } ?: throw UsageException("${provider ?: s("provider")} is not an ACP agent")
         val same = provider == null || ConfigSchema.provider(s("provider") ?: "")?.id == p.id
         val commandLine = (if (same) s("acpCommand") else null)?.ifBlank { null } ?: p.acpCommand
-        if (commandLine.isBlank()) throw UsageException("set the agent command first")
         val words = AcpAgents.tokenize(commandLine)
-        val exe = Checks.which(words.first(), vars.entries.firstOrNull { it.key.equals("PATH", true) }?.value)
-            ?: throw PackageException("${words.first()} is not installed" + (p.install.takeIf { it.isNotEmpty() }?.let { "; install it first" } ?: ""))
-        val env = HashMap(vars)
-        if (same) ((ep["acpEnv"] as? JsonObject).orEmpty()).forEach { (k, v) -> (v as? JsonPrimitive)?.content?.let { env[k] = EnvRefs.resolve(it, vars::get) ?: "" } }
+        if (words.isEmpty()) throw UsageException("set the agent command first")
+        val acpEnv = if (same) ((ep["acpEnv"] as? JsonObject).orEmpty()).mapNotNull { (k, v) ->
+            (v as? JsonPrimitive)?.content?.let { k to (EnvRefs.resolve(it, vars::get) ?: "") }
+        }.toMap() else emptyMap()
+        val env = AcpAgents.mergeEnv(vars, acpEnv).toMutableMap()
         val key = if (same) s("apiKey").orEmpty() else ""
-        if (key.isNotEmpty() && p.keyEnv.isNotEmpty() && p.keyEnv !in env) env[p.keyEnv] = key
+        if (key.isNotEmpty() && p.keyEnv.isNotEmpty() && env.keys.none { it.equals(p.keyEnv, ignoreCase = Platform.current().windows) }) {
+            env[p.keyEnv] = key
+        }
+        val exe = Checks.which(words.first(), AcpAgents.pathEnv(env), pathExt = AcpAgents.pathExtEnv(env))
+            ?: throw PackageException("${words.first()} is not installed" + (p.install.takeIf { it.isNotEmpty() }?.let { "; install it first" } ?: ""))
         return AgentLaunch(p, listOf(exe.toString()) + words.drop(1), env, if (same) s("acpAuthMethod")?.ifBlank { null } else null)
     }
 

@@ -267,5 +267,18 @@ class ChecksTest {
         agy.writeText(if (Platform.current().windows) "@echo off\r\n" else "#!/bin/sh\n")
         if (!Platform.current().windows) agy.toFile().setExecutable(true)
         assertEquals(Checks.Level.OK, checks.packageChecks().first { it.id == "cli:antigravity" }.level)
+
+        // acpEnv PATH override is honored by ConfigEdit.agent and Checks.bot, and empty-quoted acpCommand fails cleanly
+        val customBin = tmp.resolve("custom-agent-bin").createDirectories()
+        val customExe = customBin.resolve(if (Platform.current().windows) "custom_acp.cmd" else "custom_acp")
+        customExe.writeText(if (Platform.current().windows) "@echo off\r\n" else "#!/bin/sh\n")
+        if (!Platform.current().windows) customExe.toFile().setExecutable(true)
+        b.config.writeText("""{"llm": {"provider": "acp", "acpCommand": "custom_acp --flag", "acpEnv": {"PATH": "${customBin.toString().replace("\\", "\\\\")}"}, "nativeToolCalls": false},
+            "server": {"address": "example.invalid", "port": 25565}, "api": {"enabled": false}}""")
+        assertEquals(Checks.Level.OK, find("llm:acp").level)
+        assertEquals(listOf(customExe.toString(), "--flag"), ConfigEdit(layout, b).agent("llm", null).command)
+
+        b.config.writeText("""{"llm": {"provider": "acp", "acpCommand": "\"\""}}""")
+        assertThrows<UsageException> { ConfigEdit(layout, b).agent("llm", null) }
     }
 }

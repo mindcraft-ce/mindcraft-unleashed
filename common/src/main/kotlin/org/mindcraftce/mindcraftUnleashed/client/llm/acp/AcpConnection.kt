@@ -98,8 +98,8 @@ class AcpConnection private constructor(private val spec: Spec) {
         // inherited CLAUDECODE trips claude-agent-acp's nested session guard, drop it since the agent has its own stdio (acpEnv can still add it back)
         builder.environment().remove("CLAUDECODE")
         builder.environment().putAll(spec.env)
-        builder.command(AcpConnections.resolveCommand(spec.command, builder.environment()))
         val proc = try {
+            builder.command(AcpConnections.resolveCommand(spec.command, builder.environment()))
             builder.start()
         } catch (e: Exception) {
             throw IllegalStateException(
@@ -334,9 +334,11 @@ class AcpConnection private constructor(private val spec: Spec) {
 
     fun close() {
         failAllPending("ACP connection closed")
+        runCatching { writer?.close() }
         process?.let { proc ->
-            runCatching { proc.toHandle().descendants().toList().reversed().forEach { it.destroy() } }
-            proc.destroy()
+            val descendants = runCatching { proc.toHandle().descendants().toList().reversed() }.getOrDefault(emptyList())
+            descendants.forEach { runCatching { it.destroy() } }
+            runCatching { proc.destroy() }
         }
         process = null
         writer = null
@@ -389,28 +391,37 @@ object AcpConnections {
         return tokens
     }
 
+    private val RUNNABLE_WINDOWS_EXTS = setOf(".com", ".exe", ".bat", ".cmd")
+
     private val isWindows: Boolean
         get() = System.getProperty("os.name", "").lowercase().contains("win")
 
-    // on windows, CreateProcess only appends .exe (not PATHEXT) and needs cmd.exe /d /c call for .cmd/.bat launchers
+    private val allowAmbiguousCommands: Boolean
+        get() = !"false".equals(System.getProperty("jdk.lang.Process.allowAmbiguousCommands", "true"), ignoreCase = true)
+
+    // on windows, CreateProcess only appends .exe (not PATHEXT) and needs cmd.exe /d /c @ for .cmd/.bat launchers
     internal fun resolveCommand(
         command: List<String>,
         env: Map<String, String>,
         windows: Boolean = isWindows,
         pathSeparator: String = File.pathSeparator,
+        allowAmbiguous: Boolean = allowAmbiguousCommands,
     ): List<String> {
         if (!windows || command.isEmpty()) return command
-        val path = env.entries.firstOrNull { it.key.equals("PATH", ignoreCase = true) }?.value
-        val pathExt = env.entries.firstOrNull { it.key.equals("PATHEXT", ignoreCase = true) }?.value
-            ?: System.getenv("PATHEXT")
+        val path = env.entries.lastOrNull { it.key.equals("PATH", ignoreCase = true) }?.value
+        val pathExt = env.entries.lastOrNull { it.key.equals("PATHEXT", ignoreCase = true) }?.value
+            ?: if (isWindows) System.getenv("PATHEXT") else null
         val resolved = resolveWindowsExecutable(command.first(), path, pathExt, pathSeparator)?.toString() ?: command.first()
         val args = command.drop(1)
         if (!resolved.endsWith(".cmd", ignoreCase = true) && !resolved.endsWith(".bat", ignoreCase = true)) {
             return listOf(resolved) + args
         }
-        val comspec = env.entries.firstOrNull { it.key.equals("ComSpec", ignoreCase = true) }?.value?.takeIf { it.isNotBlank() }
+        val comspec = env.entries.lastOrNull { it.key.equals("ComSpec", ignoreCase = true) }?.value
+            ?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotBlank() }
+            ?: (if (isWindows) System.getenv("ComSpec")?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotBlank() } else null)
             ?: "cmd.exe"
-        return listOf(comspec, "/d", "/c", "call", quoteForCmdCall(resolved)) + args.map(::quoteForCmdCall)
+        return listOf(comspec, "/d", "/c", "@", quoteForCmd(resolved, alwaysQuote = true, allowAmbiguous = allowAmbiguous)) +
+            args.map { quoteForCmd(it, alwaysQuote = false, allowAmbiguous = allowAmbiguous) }
     }
 
     private fun resolveWindowsExecutable(cmd: String, path: String?, pathExt: String?, pathSeparator: String): Path? {
@@ -419,16 +430,25 @@ object AcpConnections {
             .split(';')
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
-        val lower = cmd.lowercase()
-        val exts = if (pathext.any { lower.endsWith(it) }) listOf("") + pathext else pathext + listOf("")
-        if ('/' in cmd || '\\' in cmd) {
+            .map { if (it.startsWith('.')) it else ".$it" }
+            .filter { it in RUNNABLE_WINDOWS_EXTS }
+            .distinct()
+            .ifEmpty { listOf(".com", ".exe", ".bat", ".cmd") }
+        val baseName = cmd.substringAfterLast('/').substringAfterLast('\\')
+        val lower = baseName.lowercase()
+        val exts = when {
+            pathext.any { lower.endsWith(it) } -> listOf("") + pathext
+            '.' in baseName -> pathext + listOf("")
+            else -> pathext
+        }
+        if ('/' in cmd || '\\' in cmd || (cmd.length >= 2 && cmd[1] == ':')) {
             for (ext in exts) {
                 val f = runCatching { Paths.get(cmd + ext) }.getOrNull() ?: continue
                 if (Files.isRegularFile(f)) return f
             }
             return null
         }
-        for (dir in path.orEmpty().split(pathSeparator).filter { it.isNotBlank() }) {
+        for (dir in splitWindowsPath(path.orEmpty(), pathSeparator)) {
             for (ext in exts) {
                 val f = runCatching { Paths.get(dir, cmd + ext) }.getOrNull() ?: continue
                 if (Files.isRegularFile(f)) return f
@@ -437,11 +457,37 @@ object AcpConnections {
         return null
     }
 
-    private fun quoteForCmdCall(arg: String): String {
+    private fun splitWindowsPath(path: String, pathSeparator: String): List<String> {
+        if (pathSeparator.length != 1) return path.split(pathSeparator).map { it.trim().removeSurrounding("\"") }.filter { it.isNotBlank() }
+        val sep = pathSeparator[0]
+        val dirs = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inQuotes = false
+        for (c in path) {
+            when {
+                c == '"' -> inQuotes = !inQuotes
+                c == sep && !inQuotes -> {
+                    val s = cur.toString().trim()
+                    if (s.isNotEmpty()) dirs.add(s)
+                    cur.clear()
+                }
+                else -> cur.append(c)
+            }
+        }
+        val last = cur.toString().trim()
+        if (last.isNotEmpty()) dirs.add(last)
+        return dirs
+    }
+
+    internal fun quoteForCmd(arg: String, alwaysQuote: Boolean = false, allowAmbiguous: Boolean = allowAmbiguousCommands): String {
+        if (arg.any { it == '\r' || it == '\n' || it == '\u0000' || it == '"' }) {
+            throw IllegalArgumentException("Windows .cmd/.bat argument cannot contain quotes, NUL, or newlines")
+        }
         if (arg.isEmpty()) return "\"\""
-        if ('"' in arg) return arg
-        if (arg.none { it.isWhitespace() || it in "&|<>()^;,=!" }) return arg
-        val trailing = arg.takeLastWhile { it == '\\' }.length
+        if (!alwaysQuote && arg.none { it.isWhitespace() || it in "&|<>()^;,=!" }) return arg
+        // In VERIFICATION_WIN32_SAFE (allowAmbiguous=false), OpenJDK ProcessImpl doubles trailing backslashes before the
+        // closing quote of pre-quoted arguments; in VERIFICATION_LEGACY (default), it copies pre-quoted strings verbatim.
+        val trailing = if (allowAmbiguous) arg.takeLastWhile { it == '\\' }.length else 0
         return "\"$arg${"\\".repeat(trailing)}\""
     }
 }

@@ -32,17 +32,20 @@ object McpToolBridge {
     private val KNOWN_VERSIONS = setOf("2024-11-05", "2025-03-26", "2025-06-18")
     private const val LATEST_VERSION = "2025-06-18"
 
-    @Volatile private var executor: McpToolExecutor? = null
-    @Volatile private var port: Int = 0
-    @Volatile private var authKey: String = ""
+    internal class Attachment(
+        val executor: McpToolExecutor,
+        val port: Int,
+        val authKey: String,
+    )
+
+    @Volatile private var attachment: Attachment? = null
 
     class Window internal constructor(
         val token: String,
         internal val allowed: Set<String>,
         internal val cap: Int,
         internal val executor: McpToolExecutor,
-        private val port: Int,
-        private val authKey: String,
+        internal val attachment: Attachment,
     ) {
         internal val executedCalls = AtomicInteger(0)
         internal val executionLock = Mutex()
@@ -56,37 +59,46 @@ object McpToolBridge {
         val lastActivity: Long get() = lastActivityMs
 
         // always loopback, acp clis run as local child processes
-        val url: String get() = "http://127.0.0.1:$port/mcp/$token"
-        val authHeader: String? get() = authKey.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
+        val url: String get() = "http://127.0.0.1:${attachment.port}/mcp/$token"
+        val authHeader: String? get() = attachment.authKey.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
 
         val executed: Int get() = executedCalls.get()
     }
 
     private val windows = ConcurrentHashMap<String, Window>()
 
+    val isAttached: Boolean get() = attachment != null
+
     fun attach(executor: McpToolExecutor, port: Int, authKey: String) {
-        this.executor = executor
-        this.port = port
-        this.authKey = authKey
+        val next = Attachment(executor, port, authKey)
+        attachment = next
+        windows.entries.removeIf { (_, w) -> (w.attachment !== next).also { if (it) w.open = false } }
     }
 
     fun detach() {
-        executor = null
+        attachment = null
+        windows.values.forEach { it.open = false }
         windows.clear()
     }
 
-    fun openWindow(allowed: Set<String>?, lane: String = "main"): Window? {
-        val exec = executor?.forLane(lane) ?: return null
-        val effective = allowed ?: exec.schemas(null).map { it.function.name }.toSet()
+    fun openWindow(allowed: Set<String>, lane: String = "main"): Window? {
+        val snapshot = allowed.toSet()
+        if (snapshot.isEmpty()) return null
+        val current = attachment ?: return null
+        val exec = current.executor.forLane(lane)
         val window = Window(
             token = UUID.randomUUID().toString().replace("-", ""),
-            allowed = effective,
+            allowed = snapshot,
             cap = exec.perTurnCap,
             executor = exec,
-            port = port,
-            authKey = authKey,
+            attachment = current,
         )
         windows[window.token] = window
+        if (attachment !== current) {
+            window.open = false
+            windows.remove(window.token)
+            return null
+        }
         return window
     }
 
@@ -96,7 +108,7 @@ object McpToolBridge {
     }
 
     fun rearm(window: Window): Boolean {
-        if (!windows.containsKey(window.token) || executor == null) return false
+        if (attachment !== window.attachment || !windows.containsKey(window.token)) return false
         window.executedCalls.set(0)
         window.prompt++
         window.open = true
@@ -107,8 +119,10 @@ object McpToolBridge {
         window.open = false
     }
 
-    fun isOpenWindowTool(name: String): Boolean =
-        windows.values.any { it.open && name in it.allowed }
+    fun isOpenWindowTool(name: String): Boolean {
+        val current = attachment ?: return false
+        return windows.values.any { it.open && it.attachment === current && name in it.allowed }
+    }
 
     fun register(server: HttpServer, authKey: String) {
         server.createContext("/mcp/") { ex ->
@@ -163,7 +177,7 @@ object McpToolBridge {
             }
             "ping" -> result(id, buildJsonObject {})
             "tools/list" -> {
-                if (executor == null) return errorResponse(id, -32000, "Bridge detached")
+                if (attachment !== window.attachment) return errorResponse(id, -32000, "Bridge detached")
                 result(id, buildJsonObject {
                     putJsonArray("tools") {
                         for (schema in window.executor.schemas(window.allowed)) {
@@ -182,7 +196,7 @@ object McpToolBridge {
     }
 
     private fun handleToolCall(id: JsonElement, window: Window, params: JsonObject?): JsonObject {
-        if (executor == null) return errorResponse(id, -32000, "Bridge detached")
+        if (attachment !== window.attachment) return errorResponse(id, -32000, "Bridge detached")
         val name = params?.str("name") ?: return errorResponse(id, -32602, "Missing tool name")
         val argsJson = params.obj("arguments")?.toString() ?: "{}"
 

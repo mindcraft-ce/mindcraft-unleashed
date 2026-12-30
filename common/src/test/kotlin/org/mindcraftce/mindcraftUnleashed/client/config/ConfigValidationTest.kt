@@ -118,4 +118,20 @@ class ConfigValidationTest {
         )
         assertTrue(warnings(withVision).none { "supportsVision" in it })
     }
+
+    @Test
+    fun acpExposeToolsRequiresNativeToolCalls() {
+        val mismatch = MindcraftConfig(
+            api = ApiConfig(enabled = true),
+            llm = LlmConfig(provider = "codex", acpExposeTools = true, nativeToolCalls = false)
+        )
+        val w = warnings(mismatch)
+        assertTrue(w.any { "acpExposeTools=true needs nativeToolCalls=true" in it && "no tools over MCP" in it }, "was: $w")
+
+        val aligned = MindcraftConfig(
+            api = ApiConfig(enabled = true),
+            llm = LlmConfig(provider = "codex", acpExposeTools = true, nativeToolCalls = true)
+        )
+        assertTrue(warnings(aligned).none { "acpExposeTools" in it })
+    }
 }

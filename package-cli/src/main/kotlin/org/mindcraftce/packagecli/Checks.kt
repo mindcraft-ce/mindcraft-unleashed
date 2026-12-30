@@ -67,8 +67,10 @@ class Checks(
                 "${missing.joinToString()} not installed (only needed for bots on that loader)", null, "setup")
             else -> Check("loaders", Level.OK, "Minecraft ${m.minecraft}: ${st.installed.keys.joinToString()}")
         })
-        val path = System.getenv("PATH")
-        val node = which("node", path)
+        val pkgEnv = AcpAgents.withPath(layout, System.getenv())
+        val path = AcpAgents.pathEnv(pkgEnv)
+        val pathExt = AcpAgents.pathExtEnv(pkgEnv)
+        val node = which("node", path, pathExt = pathExt)
         val nodeMajor = node?.let(nodeVersion)
         add(when {
             node == null -> Check("node", Level.INFO, "Node.js not found", "only needed for ACP agent CLIs (Claude Code, Codex, Gemini CLI)", "https://nodejs.org")
@@ -76,7 +78,7 @@ class Checks(
         })
         for (p in ConfigSchema.PROVIDERS.filter { it.kind == "acp" && it.acpCommand.isNotEmpty() }) {
             val cmd = firstWord(p.acpCommand)
-            val at = which(cmd, path)
+            val at = which(cmd, path, pathExt = pathExt)
             add(when {
                 at == null -> Check("cli:${p.id}", Level.INFO, "${p.label}: $cmd not installed", "only needed by bots using ${p.id}", installHint(p), "install:${p.id}")
                 nodeMajor != null && nodeMajor < p.nodeMin ->
@@ -212,14 +214,20 @@ class Checks(
                 if (command.isEmpty()) {
                     add(Check("$path:acp", Level.ERROR, "$label: no agent command", "a custom ACP agent needs acpCommand", "Set the command", act("acpCommand")))
                 } else {
-                    val at = which(firstWord(command), vars["PATH"])
-                    val node = if (p != null && p.nodeMin > 0 && at != null) which("node", vars["PATH"])?.let(nodeVersion) else null
+                    val acpEnv = (ep["acpEnv"] as? JsonObject).orEmpty().mapNotNull { (k, v) ->
+                        (v as? JsonPrimitive)?.content?.let { k to (EnvRefs.resolve(it, vars::get) ?: "") }
+                    }.toMap()
+                    val epVars = if (acpEnv.isEmpty()) vars else AcpAgents.mergeEnv(vars, acpEnv)
+                    val pathVar = AcpAgents.pathEnv(epVars)
+                    val pathExtVar = AcpAgents.pathExtEnv(epVars)
+                    val at = which(firstWord(command), pathVar, pathExt = pathExtVar)
+                    val node = if (p != null && p.nodeMin > 0 && at != null) which("node", pathVar, pathExt = pathExtVar)?.let(nodeVersion) else null
                     add(if (at != null && node != null && node < p!!.nodeMin)
                         Check("$path:acp", Level.ERROR, "$label: ${p.label} needs Node.js ${p.nodeMin}+", "Node.js on PATH is $node", "https://nodejs.org")
                     else if (at != null) Check("$path:acp", Level.OK, "$label: ${p?.label ?: id}", "$command -> $at")
                         else Check("$path:acp", Level.ERROR, "$label: ${firstWord(command)} not found", "the bot spawns `$command`; it is not on PATH",
                             p?.let(::installHint) ?: "Install the agent CLI or set its full path", p?.install?.takeIf { it.isNotEmpty() }?.let { "install:${p.id}" }))
-                    if (at != null && p != null && path in setOf("llm", "taskLlm", "rpLlm")) add(when (signedIn(p.id, vars)) {
+                    if (at != null && p != null && path in setOf("llm", "taskLlm", "rpLlm")) add(when (signedIn(p.id, epVars)) {
                         true -> Check("$path:auth", Level.OK, "$label: ${p.label} signed in")
                         false -> if (s("apiKey").isNullOrEmpty()) Check("$path:auth", Level.ERROR, "$label: ${p.label} not signed in", p.auth, "Sign in", "signin:$path")
                             else Check("$path:auth", Level.OK, "$label: ${p.label} uses the API key")
@@ -326,23 +334,86 @@ class Checks(
             else -> p.install.ifEmpty { null }
         }
 
+        private val RUNNABLE_WINDOWS_EXTS = setOf(".com", ".exe", ".bat", ".cmd")
+
         fun firstWord(command: String): String {
             val t = command.trim()
+            if (t.isEmpty()) return ""
             if (t.startsWith('"')) return t.drop(1).substringBefore('"')
-            return t.substringBefore(' ')
+            if (t.startsWith('\'')) return t.drop(1).substringBefore('\'')
+            val ws = t.indexOfFirst { it.isWhitespace() }
+            return if (ws < 0) t else t.substring(0, ws)
         }
 
-        fun which(cmd: String, path: String?): Path? {
+        fun which(
+            cmd: String,
+            path: String?,
+            windows: Boolean = Platform.current().windows,
+            pathSeparator: String = File.pathSeparator,
+            pathExt: String? = System.getenv("PATHEXT"),
+        ): Path? {
             if (cmd.isEmpty()) return null
-            val exts = if (Platform.current().windows) listOf("") + (System.getenv("PATHEXT") ?: ".EXE;.CMD;.BAT").split(';').map { it.lowercase() } else listOf("")
-            if ('/' in cmd || '\\' in cmd) return Path.of(cmd).takeIf { it.isRegularFile() && Files.isExecutable(it) }
-            for (dir in path.orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }) {
+            val pathext = if (windows) {
+                (pathExt?.takeIf { it.isNotBlank() } ?: ".COM;.EXE;.BAT;.CMD")
+                    .split(';')
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotEmpty() }
+                    .map { if (it.startsWith('.')) it else ".$it" }
+                    .filter { it in RUNNABLE_WINDOWS_EXTS }
+                    .distinct()
+                    .ifEmpty { listOf(".com", ".exe", ".bat", ".cmd") }
+            } else {
+                emptyList()
+            }
+            val exts = if (windows) {
+                val baseName = cmd.substringAfterLast('/').substringAfterLast('\\')
+                val lower = baseName.lowercase()
+                when {
+                    pathext.any { lower.endsWith(it) } -> listOf("") + pathext
+                    '.' in baseName -> pathext + listOf("")
+                    else -> pathext
+                }
+            } else {
+                listOf("")
+            }
+            fun usable(f: Path) = f.isRegularFile() && (windows || Files.isExecutable(f))
+            if ('/' in cmd || '\\' in cmd || (windows && cmd.length >= 2 && cmd[1] == ':')) {
+                for (ext in exts) {
+                    val f = runCatching { Path.of(cmd + ext) }.getOrNull() ?: continue
+                    if (usable(f)) return f
+                }
+                return null
+            }
+            for (dir in splitPath(path.orEmpty(), pathSeparator, windows)) {
                 for (ext in exts) {
                     val f = runCatching { Path.of(dir, cmd + ext) }.getOrNull() ?: continue
-                    if (f.isRegularFile() && Files.isExecutable(f)) return f
+                    if (usable(f)) return f
                 }
             }
             return null
+        }
+
+        private fun splitPath(path: String, pathSeparator: String, windows: Boolean): List<String> {
+            if (!windows) return path.split(pathSeparator).filter { it.isNotBlank() }
+            if (pathSeparator.length != 1) return path.split(pathSeparator).map { it.trim().removeSurrounding("\"") }.filter { it.isNotBlank() }
+            val sep = pathSeparator[0]
+            val dirs = mutableListOf<String>()
+            val cur = StringBuilder()
+            var inQuotes = false
+            for (c in path) {
+                when {
+                    c == '"' -> inQuotes = !inQuotes
+                    c == sep && !inQuotes -> {
+                        val s = cur.toString().trim()
+                        if (s.isNotEmpty()) dirs.add(s)
+                        cur.clear()
+                    }
+                    else -> cur.append(c)
+                }
+            }
+            val last = cur.toString().trim()
+            if (last.isNotEmpty()) dirs.add(last)
+            return dirs
         }
 
         private fun javaBin(home: Path) = home.resolve("bin").resolve(if (Platform.current().windows) "java.exe" else "java")

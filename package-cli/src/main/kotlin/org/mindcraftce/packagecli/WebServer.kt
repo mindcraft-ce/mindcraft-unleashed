@@ -176,9 +176,11 @@ class WebServer(
                 send(ex, 202, submit("install", "Install ${provider.label}", setOf("install")) { _, job ->
                     if (provider.install.startsWith("registry:")) {
                         AcpAgents.install(layout, provider.install.removePrefix("registry:"), Checks.firstWord(provider.acpCommand), job::line)
+                        ConfigEdit.forgetProbes()
                         job.line("Next: ${provider.auth}.")
                     } else {
                         runNpm(provider, job)
+                        ConfigEdit.forgetProbes()
                     }
                 })
             }
@@ -744,10 +746,10 @@ class WebServer(
     private fun signIn(agent: ConfigEdit.AgentLaunch, method: String?, job: WebJob) {
         if (agent.provider.id == "claude-code") {
             // claude code's acp adapter doesn't support authenticate, run its cli login directly
-            val claude = Checks.which("claude", agent.env.entries.firstOrNull { it.key.equals("PATH", true) }?.value)
+            val claude = Checks.which("claude", AcpAgents.pathEnv(agent.env), pathExt = AcpAgents.pathExtEnv(agent.env))
                 ?: throw PackageException("the claude CLI is not on PATH; install Claude Code (https://claude.com/claude-code) and run `claude auth login`")
             job.line("$ claude auth login   (a browser window opens; finish the sign-in there)")
-            val proc = ProcessBuilder(claude.toString(), "auth", "login")
+            val proc = ProcessBuilder(AcpAgents.processCommand(listOf(claude.toString(), "auth", "login"), agent.env))
                 .redirectErrorStream(true)
                 .redirectInput(ProcessBuilder.Redirect.from(Hmc.nullFile()))
                 .also {
@@ -777,11 +779,12 @@ class WebServer(
     }
 
     private fun runNpm(provider: ConfigSchema.Provider, job: WebJob) {
-        val npm = Checks.which(if (Platform.current().windows) "npm.cmd" else "npm", System.getenv("PATH"))
+        val env = System.getenv()
+        val npm = Checks.which("npm", AcpAgents.pathEnv(env), pathExt = AcpAgents.pathExtEnv(env))
             ?: throw PackageException("npm is not on PATH; install Node.js (https://nodejs.org) first")
         val args = provider.install.split(' ').drop(1)
         job.line("$ npm ${args.joinToString(" ")}")
-        val proc = ProcessBuilder(listOf(npm.toString()) + args)
+        val proc = ProcessBuilder(AcpAgents.processCommand(listOf(npm.toString()) + args, env))
             .redirectErrorStream(true)
             .redirectInput(ProcessBuilder.Redirect.from(Hmc.nullFile()))
             .start()

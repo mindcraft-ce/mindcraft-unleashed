@@ -215,4 +215,68 @@ class AcpClientTest {
         )
         assertEquals(listOf("gemini", "--experimental-acp"), AcpConnections.tokenize("gemini --experimental-acp"))
     }
+
+    @Test
+    fun resolvesWindowsCmdLaunchersAndExecutablesOnPath() {
+        val bin = workDir.resolve("My Agents (x86)/bin").also { Files.createDirectories(it) }
+        val agyCmd = bin.resolve("agy_acp_server.cmd").also { Files.writeString(it, "@echo off\r\n") }
+        bin.resolve("claude-agent-acp").also { Files.writeString(it, "#!/bin/sh\n") }
+        val claudeCmd = bin.resolve("claude-agent-acp.cmd").also { Files.writeString(it, "@echo off\r\n") }
+        val toolExe = bin.resolve("tool.exe").also { Files.writeString(it, "MZ") }
+        val env = mapOf(
+            "Path" to bin.toString(),
+            "PATHEXT" to ".COM;.EXE;.BAT;.CMD",
+            "ComSpec" to "C:\\Windows\\System32\\cmd.exe",
+        )
+
+        // non-windows leaves commands untouched
+        assertEquals(listOf("agy_acp_server"), AcpConnections.resolveCommand(listOf("agy_acp_server"), env, windows = false))
+
+        // bare .cmd launcher resolved via Path + PATHEXT and wrapped for cmd.exe with safe quoting (no `call` caret-doubling)
+        assertEquals(
+            listOf("C:\\Windows\\System32\\cmd.exe", "/d", "/c", "@", "\"$agyCmd\"", "--flag", "\"a b\"", "\"--uid=1\"", "\"a^b\""),
+            AcpConnections.resolveCommand(listOf("agy_acp_server", "--flag", "a b", "--uid=1", "a^b"), env, windows = true, pathSeparator = ";"),
+        )
+
+        // npm installs both extensionless sh shim and .cmd; windows picks .cmd
+        assertEquals(
+            listOf("C:\\Windows\\System32\\cmd.exe", "/d", "/c", "@", "\"$claudeCmd\""),
+            AcpConnections.resolveCommand(listOf("claude-agent-acp"), env, windows = true, pathSeparator = ";"),
+        )
+
+        // plain .exe runs directly without cmd.exe
+        assertEquals(
+            listOf(toolExe.toString(), "--acp"),
+            AcpConnections.resolveCommand(listOf("tool", "--acp"), env, windows = true, pathSeparator = ";"),
+        )
+
+        // quoted PATH entries (even containing ';'), PATHEXT without leading dots, and ignoring non-CreateProcess .js/.vbs
+        val quotedDir = workDir.resolve("Tools;v2/bin").also { Files.createDirectories(it) }
+        val shimOnlyDir = workDir.resolve("git-bash/bin").also { Files.createDirectories(it) }
+        shimOnlyDir.resolve("myagent").also { Files.writeString(it, "#!/bin/sh\n") }
+        shimOnlyDir.resolve("myagent.js").also { Files.writeString(it, "console.log(1)\n") }
+        val realCmd = quotedDir.resolve("myagent.cmd").also { Files.writeString(it, "@echo off\r\n") }
+        val quotedEnv = mapOf(
+            "Path" to "$shimOnlyDir;\"$quotedDir\"",
+            "PATHEXT" to "JS;VBS;EXE;CMD",
+            "ComSpec" to "\"C:\\Windows\\System32\\cmd.exe\"",
+        )
+        assertEquals(
+            listOf("C:\\Windows\\System32\\cmd.exe", "/d", "/c", "@", "\"$realCmd\""),
+            AcpConnections.resolveCommand(listOf("myagent"), quotedEnv, windows = true, pathSeparator = ";"),
+        )
+
+        // trailing backslash quoting matches both VERIFICATION_LEGACY (allowAmbiguous=true) and VERIFICATION_WIN32_SAFE (false)
+        assertEquals("\"C:\\my dir\\\\\"", AcpConnections.quoteForCmd("C:\\my dir\\", allowAmbiguous = true))
+        assertEquals("\"C:\\my dir\\\"", AcpConnections.quoteForCmd("C:\\my dir\\", allowAmbiguous = false))
+        assertEquals("\"\"", AcpConnections.quoteForCmd(""))
+
+        // embedded quotes, CR, LF, NUL are rejected for .cmd/.bat to prevent command injection
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> {
+            AcpConnections.resolveCommand(listOf("agy_acp_server", "a\" & calc"), env, windows = true, pathSeparator = ";")
+        }
+        org.junit.jupiter.api.assertThrows<IllegalArgumentException> {
+            AcpConnections.resolveCommand(listOf("agy_acp_server", "a\nb"), env, windows = true, pathSeparator = ";")
+        }
+    }
 }

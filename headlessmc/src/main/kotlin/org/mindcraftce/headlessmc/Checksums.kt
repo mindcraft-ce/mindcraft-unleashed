@@ -4,7 +4,9 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -49,7 +51,16 @@ object Downloads {
             Files.deleteIfExists(tmp)
             throw ChecksumException("$url: sha256 mismatch, expected $sha256, got $actual")
         }
-        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+        // a virus scanner on windows can hold freshly downloaded executables open briefly
+        for (attempt in 1..5) {
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+                break
+            } catch (e: FileSystemException) {
+                if (e is NoSuchFileException || attempt == 5) throw e
+                Thread.sleep(1_000L * attempt)
+            }
+        }
         return target
     }
 }

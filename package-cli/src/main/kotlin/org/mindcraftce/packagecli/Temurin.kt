@@ -12,6 +12,7 @@ import java.net.http.HttpResponse
 import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
@@ -87,25 +88,43 @@ object Temurin {
     }
 
     internal fun unpack(archive: Path, into: Path) {
-        if (archive.name.endsWith(".zip")) {
+        val targetRoot = into.toAbsolutePath().normalize()
+        if (archive.name.endsWith(".zip", ignoreCase = true)) {
             ZipInputStream(Files.newInputStream(archive)).use { zip ->
                 generateSequence { zip.nextEntry }.forEach { entry ->
-                    val out = into.resolve(entry.name).normalize()
-                    if (!out.startsWith(into)) throw PackageException("${archive.name}: entry ${entry.name} escapes the target")
-                    if (entry.isDirectory) out.createDirectories()
-                    else {
+                    val entryName = entry.name.replace('\\', '/')
+                    val out = targetRoot.resolve(entryName).normalize()
+                    if (!out.startsWith(targetRoot)) throw PackageException("${archive.name}: entry ${entry.name} escapes the target")
+                    if (entry.isDirectory) {
+                        out.createDirectories()
+                    } else {
+                        if (out == targetRoot) throw PackageException("${archive.name}: invalid entry ${entry.name}")
                         out.parent.createDirectories()
-                        Files.copy(zip, out)
+                        Files.copy(zip, out, StandardCopyOption.REPLACE_EXISTING)
                     }
                 }
             }
             return
         }
-        // tar keeps exec permissions (linux, macos and windows 10+ have it)
-        val tar = ProcessBuilder("tar", "-xzf", archive.toString(), "-C", into.toString()).redirectErrorStream(true).start()
+        // tar keeps exec permissions (linux, macos and windows 10+ have bsdtar in System32)
+        val flag = when {
+            archive.name.endsWith(".tar.bz2", ignoreCase = true) || archive.name.endsWith(".tbz2", ignoreCase = true) -> "-xjf"
+            archive.name.endsWith(".tar.xz", ignoreCase = true) || archive.name.endsWith(".txz", ignoreCase = true) -> "-xJf"
+            archive.name.endsWith(".tar", ignoreCase = true) -> "-xf"
+            else -> "-xzf"
+        }
+        val tar = ProcessBuilder(tarExecutable(), flag, archive.toString(), "-C", targetRoot.toString()).redirectErrorStream(true).start()
         val output = tar.inputStream.bufferedReader().readText()
         if (!tar.waitFor(5, TimeUnit.MINUTES) || tar.exitValue() != 0) {
             throw PackageException("unpacking ${archive.name} failed: ${output.trim().take(300)}")
         }
+    }
+
+    internal fun tarExecutable(windows: Boolean = Platform.current().windows, systemRoot: String? = System.getenv("SystemRoot")): String {
+        if (windows && !systemRoot.isNullOrBlank()) {
+            val sysTar = runCatching { Path.of(systemRoot, "System32", "tar.exe") }.getOrNull()
+            if (sysTar != null && sysTar.isRegularFile()) return sysTar.toString()
+        }
+        return "tar"
     }
 }

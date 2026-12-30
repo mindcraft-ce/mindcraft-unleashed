@@ -261,5 +261,11 @@ class ChecksTest {
         }
         assertEquals(Checks.Level.OK, find("taskLlm:key").level)
         assertEquals(Checks.Level.OK, find("server").level)
+
+        // installed registry agent in agents/bin is found by packageChecks as well as bot checks
+        val agy = AcpAgents.bin(layout).createDirectories().resolve(if (Platform.current().windows) "agy_acp_server.cmd" else "agy_acp_server")
+        agy.writeText(if (Platform.current().windows) "@echo off\r\n" else "#!/bin/sh\n")
+        if (!Platform.current().windows) agy.toFile().setExecutable(true)
+        assertEquals(Checks.Level.OK, checks.packageChecks().first { it.id == "cli:antigravity" }.level)
     }
 }

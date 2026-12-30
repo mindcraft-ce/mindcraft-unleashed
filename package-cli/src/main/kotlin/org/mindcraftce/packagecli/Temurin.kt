@@ -87,7 +87,7 @@ object Temurin {
     }
 
     internal fun unpack(archive: Path, into: Path) {
-        if (archive.name.endsWith(".zip")) {
+        if (archive.name.endsWith(".zip", ignoreCase = true)) {
             ZipInputStream(Files.newInputStream(archive)).use { zip ->
                 generateSequence { zip.nextEntry }.forEach { entry ->
                     val out = into.resolve(entry.name).normalize()
@@ -102,7 +102,13 @@ object Temurin {
             return
         }
         // tar keeps exec permissions (linux, macos and windows 10+ have it)
-        val tar = ProcessBuilder("tar", "-xzf", archive.toString(), "-C", into.toString()).redirectErrorStream(true).start()
+        val flag = when {
+            archive.name.endsWith(".tar.bz2", ignoreCase = true) || archive.name.endsWith(".tbz2", ignoreCase = true) -> "-xjf"
+            archive.name.endsWith(".tar.xz", ignoreCase = true) || archive.name.endsWith(".txz", ignoreCase = true) -> "-xJf"
+            archive.name.endsWith(".tar", ignoreCase = true) -> "-xf"
+            else -> "-xzf"
+        }
+        val tar = ProcessBuilder("tar", flag, archive.toString(), "-C", into.toString()).redirectErrorStream(true).start()
         val output = tar.inputStream.bufferedReader().readText()
         if (!tar.waitFor(5, TimeUnit.MINUTES) || tar.exitValue() != 0) {
             throw PackageException("unpacking ${archive.name} failed: ${output.trim().take(300)}")

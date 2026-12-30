@@ -215,4 +215,39 @@ class AcpClientTest {
         )
         assertEquals(listOf("gemini", "--experimental-acp"), AcpConnections.tokenize("gemini --experimental-acp"))
     }
+
+    @Test
+    fun resolvesWindowsCmdLaunchersAndExecutablesOnPath() {
+        val bin = workDir.resolve("My Agents (x86)/bin").also { Files.createDirectories(it) }
+        val agyCmd = bin.resolve("agy_acp_server.cmd").also { Files.writeString(it, "@echo off\r\n") }
+        bin.resolve("claude-agent-acp").also { Files.writeString(it, "#!/bin/sh\n") }
+        val claudeCmd = bin.resolve("claude-agent-acp.cmd").also { Files.writeString(it, "@echo off\r\n") }
+        val toolExe = bin.resolve("tool.exe").also { Files.writeString(it, "MZ") }
+        val env = mapOf(
+            "Path" to bin.toString(),
+            "PATHEXT" to ".COM;.EXE;.BAT;.CMD",
+            "ComSpec" to "C:\\Windows\\System32\\cmd.exe",
+        )
+
+        // non-windows leaves commands untouched
+        assertEquals(listOf("agy_acp_server"), AcpConnections.resolveCommand(listOf("agy_acp_server"), env, windows = false))
+
+        // bare .cmd launcher resolved via Path + PATHEXT and wrapped for cmd.exe with safe quoting
+        assertEquals(
+            listOf("C:\\Windows\\System32\\cmd.exe", "/d", "/c", "call", "\"$agyCmd\"", "--flag", "\"a b\"", "\"--uid=1\""),
+            AcpConnections.resolveCommand(listOf("agy_acp_server", "--flag", "a b", "--uid=1"), env, windows = true, pathSeparator = ";"),
+        )
+
+        // npm installs both extensionless sh shim and .cmd; windows picks .cmd
+        assertEquals(
+            listOf("C:\\Windows\\System32\\cmd.exe", "/d", "/c", "call", "\"$claudeCmd\""),
+            AcpConnections.resolveCommand(listOf("claude-agent-acp"), env, windows = true, pathSeparator = ";"),
+        )
+
+        // plain .exe runs directly without cmd.exe
+        assertEquals(
+            listOf(toolExe.toString(), "--acp"),
+            AcpConnections.resolveCommand(listOf("tool", "--acp"), env, windows = true, pathSeparator = ";"),
+        )
+    }
 }

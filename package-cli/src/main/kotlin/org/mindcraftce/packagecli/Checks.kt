@@ -67,7 +67,7 @@ class Checks(
                 "${missing.joinToString()} not installed (only needed for bots on that loader)", null, "setup")
             else -> Check("loaders", Level.OK, "Minecraft ${m.minecraft}: ${st.installed.keys.joinToString()}")
         })
-        val path = System.getenv("PATH")
+        val path = AcpAgents.pathEnv(AcpAgents.withPath(layout, System.getenv()))
         val node = which("node", path)
         val nodeMajor = node?.let(nodeVersion)
         add(when {
@@ -212,8 +212,9 @@ class Checks(
                 if (command.isEmpty()) {
                     add(Check("$path:acp", Level.ERROR, "$label: no agent command", "a custom ACP agent needs acpCommand", "Set the command", act("acpCommand")))
                 } else {
-                    val at = which(firstWord(command), vars["PATH"])
-                    val node = if (p != null && p.nodeMin > 0 && at != null) which("node", vars["PATH"])?.let(nodeVersion) else null
+                    val pathVar = AcpAgents.pathEnv(vars)
+                    val at = which(firstWord(command), pathVar)
+                    val node = if (p != null && p.nodeMin > 0 && at != null) which("node", pathVar)?.let(nodeVersion) else null
                     add(if (at != null && node != null && node < p!!.nodeMin)
                         Check("$path:acp", Level.ERROR, "$label: ${p.label} needs Node.js ${p.nodeMin}+", "Node.js on PATH is $node", "https://nodejs.org")
                     else if (at != null) Check("$path:acp", Level.OK, "$label: ${p?.label ?: id}", "$command -> $at")
@@ -332,14 +333,40 @@ class Checks(
             return t.substringBefore(' ')
         }
 
-        fun which(cmd: String, path: String?): Path? {
+        fun which(
+            cmd: String,
+            path: String?,
+            windows: Boolean = Platform.current().windows,
+            pathSeparator: String = File.pathSeparator,
+            pathExt: String? = System.getenv("PATHEXT"),
+        ): Path? {
             if (cmd.isEmpty()) return null
-            val exts = if (Platform.current().windows) listOf("") + (System.getenv("PATHEXT") ?: ".EXE;.CMD;.BAT").split(';').map { it.lowercase() } else listOf("")
-            if ('/' in cmd || '\\' in cmd) return Path.of(cmd).takeIf { it.isRegularFile() && Files.isExecutable(it) }
-            for (dir in path.orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }) {
+            val pathext = if (windows) {
+                (pathExt?.takeIf { it.isNotBlank() } ?: ".COM;.EXE;.BAT;.CMD")
+                    .split(';')
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotEmpty() }
+            } else {
+                emptyList()
+            }
+            val exts = if (windows) {
+                val lower = cmd.lowercase()
+                if (pathext.any { lower.endsWith(it) }) listOf("") + pathext else pathext + listOf("")
+            } else {
+                listOf("")
+            }
+            fun usable(f: Path) = f.isRegularFile() && (windows || Files.isExecutable(f))
+            if ('/' in cmd || '\\' in cmd) {
+                for (ext in exts) {
+                    val f = runCatching { Path.of(cmd + ext) }.getOrNull() ?: continue
+                    if (usable(f)) return f
+                }
+                return null
+            }
+            for (dir in path.orEmpty().split(pathSeparator).filter { it.isNotBlank() }) {
                 for (ext in exts) {
                     val f = runCatching { Path.of(dir, cmd + ext) }.getOrNull() ?: continue
-                    if (f.isRegularFile() && Files.isExecutable(f)) return f
+                    if (usable(f)) return f
                 }
             }
             return null

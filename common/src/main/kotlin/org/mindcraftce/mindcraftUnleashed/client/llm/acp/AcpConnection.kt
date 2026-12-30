@@ -22,7 +22,9 @@ import org.mindcraftce.mindcraftUnleashed.core.obj
 import org.mindcraftce.mindcraftUnleashed.core.str
 import org.slf4j.LoggerFactory
 import java.io.BufferedWriter
+import java.io.File
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -96,6 +98,7 @@ class AcpConnection private constructor(private val spec: Spec) {
         // inherited CLAUDECODE trips claude-agent-acp's nested session guard, drop it since the agent has its own stdio (acpEnv can still add it back)
         builder.environment().remove("CLAUDECODE")
         builder.environment().putAll(spec.env)
+        builder.command(AcpConnections.resolveCommand(spec.command, builder.environment()))
         val proc = try {
             builder.start()
         } catch (e: Exception) {
@@ -331,7 +334,10 @@ class AcpConnection private constructor(private val spec: Spec) {
 
     fun close() {
         failAllPending("ACP connection closed")
-        process?.destroy()
+        process?.let { proc ->
+            runCatching { proc.toHandle().descendants().toList().reversed().forEach { it.destroy() } }
+            proc.destroy()
+        }
         process = null
         writer = null
     }
@@ -381,6 +387,62 @@ object AcpConnections {
         }
         if (current.isNotEmpty()) tokens.add(current.toString())
         return tokens
+    }
+
+    private val isWindows: Boolean
+        get() = System.getProperty("os.name", "").lowercase().contains("win")
+
+    // on windows, CreateProcess only appends .exe (not PATHEXT) and needs cmd.exe /d /c call for .cmd/.bat launchers
+    internal fun resolveCommand(
+        command: List<String>,
+        env: Map<String, String>,
+        windows: Boolean = isWindows,
+        pathSeparator: String = File.pathSeparator,
+    ): List<String> {
+        if (!windows || command.isEmpty()) return command
+        val path = env.entries.firstOrNull { it.key.equals("PATH", ignoreCase = true) }?.value
+        val pathExt = env.entries.firstOrNull { it.key.equals("PATHEXT", ignoreCase = true) }?.value
+            ?: System.getenv("PATHEXT")
+        val resolved = resolveWindowsExecutable(command.first(), path, pathExt, pathSeparator)?.toString() ?: command.first()
+        val args = command.drop(1)
+        if (!resolved.endsWith(".cmd", ignoreCase = true) && !resolved.endsWith(".bat", ignoreCase = true)) {
+            return listOf(resolved) + args
+        }
+        val comspec = env.entries.firstOrNull { it.key.equals("ComSpec", ignoreCase = true) }?.value?.takeIf { it.isNotBlank() }
+            ?: "cmd.exe"
+        return listOf(comspec, "/d", "/c", "call", quoteForCmdCall(resolved)) + args.map(::quoteForCmdCall)
+    }
+
+    private fun resolveWindowsExecutable(cmd: String, path: String?, pathExt: String?, pathSeparator: String): Path? {
+        if (cmd.isEmpty()) return null
+        val pathext = (pathExt?.takeIf { it.isNotBlank() } ?: ".COM;.EXE;.BAT;.CMD")
+            .split(';')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        val lower = cmd.lowercase()
+        val exts = if (pathext.any { lower.endsWith(it) }) listOf("") + pathext else pathext + listOf("")
+        if ('/' in cmd || '\\' in cmd) {
+            for (ext in exts) {
+                val f = runCatching { Paths.get(cmd + ext) }.getOrNull() ?: continue
+                if (Files.isRegularFile(f)) return f
+            }
+            return null
+        }
+        for (dir in path.orEmpty().split(pathSeparator).filter { it.isNotBlank() }) {
+            for (ext in exts) {
+                val f = runCatching { Paths.get(dir, cmd + ext) }.getOrNull() ?: continue
+                if (Files.isRegularFile(f)) return f
+            }
+        }
+        return null
+    }
+
+    private fun quoteForCmdCall(arg: String): String {
+        if (arg.isEmpty()) return "\"\""
+        if ('"' in arg) return arg
+        if (arg.none { it.isWhitespace() || it in "&|<>()^;,=!" }) return arg
+        val trailing = arg.takeLastWhile { it == '\\' }.length
+        return "\"$arg${"\\".repeat(trailing)}\""
     }
 }
 

@@ -378,7 +378,9 @@ object FakeAcpAgent {
                         }
                         "mcp" -> {
                             val report = try {
-                                runMcpConversation(advertisedMcpServers)
+                                val mcp = runMcpConversation(advertisedMcpServers)
+                                if (mcp == "mcp:no-server-advertised" && "'mindcraft' MCP server" in text) "mcp:rules-without-server"
+                                else mcp
                             } catch (e: Exception) {
                                 "mcp:error=${e.message}"
                             }

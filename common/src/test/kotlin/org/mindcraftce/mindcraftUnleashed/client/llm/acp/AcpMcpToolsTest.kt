@@ -117,6 +117,74 @@ class AcpMcpToolsTest {
         // a request without tools (research) must not reach the brain's
         val plain = AcpClient(config, cwdOverride = workDir, lane = "brain").chatCompletion(listOf(ChatMessage("user", "hi")))
         assertEquals("mcp:no-server-advertised", plain.content)
+        assertEquals(0, plain.externalToolCalls)
+    }
+
+    @Test
+    fun noToolsPassedAdvertisesNoMCPServerOnAnyLane() = runBlocking {
+        val config = LlmConfig(
+            provider = "acp",
+            acpCommand = fakeAgentCommand(),
+            acpExposeTools = true,
+            timeoutSeconds = 30,
+        )
+        for (lane in listOf("social", "rp", "task", "main")) {
+            val response = AcpClient(config, cwdOverride = workDir, lane = lane)
+                .chatCompletion(listOf(ChatMessage("user", "hello")))
+            assertFalse(response.isError, "lane=$lane unexpected error: ${response.content}")
+            assertEquals("mcp:no-server-advertised", response.content, "lane=$lane should get no MCP server")
+            assertEquals(0, response.externalToolCalls, "lane=$lane should run no external tools")
+        }
+        for (lane in listOf("task", "brain")) {
+            val response = AcpClient(config, cwdOverride = workDir, lane = lane)
+                .chatCompletion(listOf(ChatMessage("user", "hello")), tools = emptyList())
+            assertFalse(response.isError, "lane=$lane empty tools unexpected error: ${response.content}")
+            assertEquals("mcp:no-server-advertised", response.content, "lane=$lane empty tools should get no MCP server")
+            assertEquals(0, response.externalToolCalls, "lane=$lane empty tools should run no external tools")
+        }
+        assertTrue(executor.calls.isEmpty())
+        assertTrue(executor.brain.calls.isEmpty())
+    }
+
+    @Test
+    fun taskLanePassesToolsAndDropsMcpWhenNextRequestHasNone() = runBlocking {
+        val config = LlmConfig(
+            provider = "acp",
+            acpCommand = fakeAgentCommand(),
+            acpExposeTools = true,
+            timeoutSeconds = 30,
+        )
+        val client = AcpClient(config, cwdOverride = workDir, lane = "task")
+        val sys = ChatMessage("system", "task rules")
+
+        val withTool = client.chatCompletion(
+            messages = listOf(sys, ChatMessage("user", "do the thing")),
+            tools = schemasFor("echoTool"),
+        )
+        assertFalse(withTool.isError, "unexpected error: ${withTool.content}")
+        assertTrue("tools=1;first=echoTool" in (withTool.content ?: ""), "was: ${withTool.content}")
+        assertEquals(1, withTool.externalToolCalls)
+
+        val withoutTools = client.chatCompletion(
+            messages = listOf(sys, ChatMessage("user", "just reply")),
+            tools = null,
+        )
+        assertFalse(withoutTools.isError, "unexpected error: ${withoutTools.content}")
+        assertEquals("mcp:no-server-advertised", withoutTools.content)
+        assertEquals(0, withoutTools.externalToolCalls)
+        assertFalse(McpToolBridge.isOpenWindowTool("echoTool"))
+
+        val withOtherTool = client.chatCompletion(
+            messages = listOf(sys, ChatMessage("user", "do the other thing")),
+            tools = schemasFor("otherTool"),
+        )
+        assertFalse(withOtherTool.isError, "unexpected error: ${withOtherTool.content}")
+        assertTrue("tools=1;first=otherTool" in (withOtherTool.content ?: ""), "was: ${withOtherTool.content}")
+        assertEquals(1, withOtherTool.externalToolCalls)
+        assertEquals(
+            listOf("echoTool" to """{"msg":"hi"}""", "otherTool" to """{"msg":"hi"}"""),
+            executor.calls,
+        )
     }
 
     @Test

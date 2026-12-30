@@ -156,9 +156,9 @@ object ConfigValidation {
                     "or no tool will ever be invoked")
             }
             if (llm.acpExposeTools && !llm.nativeToolCalls) {
-                add("$path: acpExposeTools=true needs nativeToolCalls=true; otherwise the " +
-                    "prompt still teaches !tool() prose, and calls would run twice (once live " +
-                    "via MCP, once re-parsed from the reply)")
+                add("$path: acpExposeTools=true needs nativeToolCalls=true; otherwise no tool " +
+                    "schemas are passed to the ACP agent, so it gets no tools over MCP and " +
+                    "falls back to inline !tool() prose")
             }
             return@buildList
         }

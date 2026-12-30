@@ -110,7 +110,7 @@ class AcpClient(
     }
 
     private suspend fun turn(key: Int, messages: List<ChatMessage>, tools: List<ToolSchema>?, onToken: ((String) -> Unit)?): LlmResponse {
-        val toolNames = if (config.acpExposeTools) tools?.map { it.function.name }?.toSet() else null
+        val toolNames = if (config.acpExposeTools && !tools.isNullOrEmpty()) tools.map { it.function.name }.toSet() else null
         val setupMs = config.timeoutSeconds.toLong() * 1000
         val started = System.currentTimeMillis()
         val content = StringBuilder()
@@ -256,8 +256,8 @@ class AcpClient(
             }
         }
         drop(key)
-        // the brain client also answers requests outside a decision turn (research), those pass no tools
-        val window = if (config.acpExposeTools && (toolNames != null || lane != "brain")) McpToolBridge.openWindow(toolNames, lane).also {
+        // only open an mcp window when the request actually passes tools (not social/rp/summary/research/probe turns)
+        val window = if (toolNames != null) McpToolBridge.openWindow(toolNames, lane).also {
             if (it == null && !warnedAboutBridgeDown) {
                 warnedAboutBridgeDown = true
                 logger.warn("$tag: acpExposeTools=true but the MCP bridge is not attached (api.enabled=false or agent not started); the agent gets no tools")

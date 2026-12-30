@@ -3,7 +3,9 @@ package org.mindcraftce.mindcraftUnleashed.client.llm.acp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -219,10 +221,8 @@ class AcpClient(
                 externalToolCalls = conv.window?.executed ?: 0,
             )
         } catch (e: CancellationException) {
-            conversation?.let {
-                cancelSession(it.sessionId)
-                drop(key)
-            }
+            conversation?.let { cancelSession(it.sessionId) }
+            drop(key)
             throw e
         } catch (e: AcpRequestException) {
             drop(key)
@@ -243,16 +243,18 @@ class AcpClient(
         val prints = messages.map(::fingerprint)
         val kept = synchronized(conversations) { conversations[key] }
         if (kept != null && config.acpReuseSession && kept.generation == connection.generation &&
-            kept.tools == toolNames && (if (kept.window == null) (toolNames == null || !McpToolBridge.isAttached) else McpToolBridge.rearm(kept.window))) {
+            kept.tools == toolNames && (kept.window != null || toolNames == null || !McpToolBridge.isAttached)) {
             val same = prints.zip(kept.sent).takeWhile { (a, b) -> a == b }.size
             if (same >= kept.sent.size - 1 && same > 0 && prints.size > same) {
-                kept.sent = prints
                 val fresh = messages.drop(same)
                 // the session already knows its own reply and the results it got over mcp
                 val own = fresh.firstOrNull { it.role == "assistant" && it.content?.trim() == kept.lastReply?.trim() }
                 val ownCalls = own?.toolCalls.orEmpty().map { it.id }
                 val delta = fresh.filterNot { it === own || it.toolCallId in ownCalls }
-                if (delta.isNotEmpty()) return kept to delta
+                if (delta.isNotEmpty() && (kept.window == null || McpToolBridge.rearm(kept.window))) {
+                    kept.sent = prints
+                    return kept to delta
+                }
             }
         }
         drop(key)
@@ -284,6 +286,7 @@ class AcpClient(
             })
             val sid = created.str("sessionId") ?: error("agent returned no sessionId")
             applySessionSettings(sid, created)
+            currentCoroutineContext().ensureActive()
             Conversation(sid, prints, toolNames, window, connection.generation, null)
         } catch (e: Throwable) {
             window?.let(McpToolBridge::closeWindow)
@@ -445,27 +448,35 @@ class AcpClient(
             }
             val value = pick.str("value")!!
             if (value != o.str("currentValue")) {
-                val answer = runCatching {
+                val answer = try {
                     connection.request("session/set_config_option", buildJsonObject {
                         put("sessionId", sid)
                         put("configId", o.str("id"))
                         put("value", value)
                     })
-                }.onFailure {
-                    warnOnce("$what-set", "could not set $what '$value': ${it.message}")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    warnOnce("$what-set", "could not set $what '$value': ${e.message}")
                     return null
-                }.getOrNull()
+                }
                 ((answer as? JsonObject)?.get("configOptions") as? JsonArray)?.let { updated -> options = updated.mapNotNull { it as? JsonObject } }
             }
             return value
         }
 
-        suspend fun setLegacy(id: String): Boolean = runCatching {
+        suspend fun setLegacy(id: String): Boolean = try {
             connection.request("session/set_model", buildJsonObject {
                 put("sessionId", sid)
                 put("modelId", id)
             })
-        }.onFailure { warnOnce("set_model:$id", "could not set model '$id': ${it.message}") }.isSuccess
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            warnOnce("set_model:$id", "could not set model '$id': ${e.message}")
+            false
+        }
 
         val modelOption = option("model")
         var chosenModel: String? = null

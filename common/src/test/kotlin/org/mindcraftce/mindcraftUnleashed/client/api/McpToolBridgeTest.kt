@@ -190,4 +190,16 @@ class McpToolBridgeTest {
         assertTrue(!McpToolBridge.isAttached)
         assertNull(McpToolBridge.openWindow(allTools))
     }
+
+    @Test
+    fun reattachingInvalidatesWindowsFromPreviousAttachment() {
+        val oldWindow = McpToolBridge.openWindow(setOf("echoA"))!!
+        assertTrue(McpToolBridge.isOpenWindowTool("echoA"))
+        McpToolBridge.attach(FakeExecutor(), port = 8082, authKey = "new-key")
+        assertTrue(!McpToolBridge.isOpenWindowTool("echoA"))
+        assertTrue(!McpToolBridge.rearm(oldWindow))
+        val listResp = McpToolBridge.handleMessage(oldWindow.token, rpc(1, "tools/list"))!!
+        val err = listResp["error"]!!.jsonObject["message"]!!.jsonPrimitive.content.lowercase()
+        assertTrue("expired" in err || "detached" in err, "was: $err")
+    }
 }

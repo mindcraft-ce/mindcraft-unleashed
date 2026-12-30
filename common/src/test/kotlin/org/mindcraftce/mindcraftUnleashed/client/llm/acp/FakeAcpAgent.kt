@@ -380,9 +380,11 @@ object FakeAcpAgent {
                         "mcp" -> {
                             val report = try {
                                 val mcp = runMcpConversation(sessionMcpServers[sid])
+                                val suffix = ";sid=$sid;delta=${text.startsWith("New messages")}"
                                 when {
                                     mcp == "mcp:no-server-advertised" && "'mindcraft' MCP server" in text -> "mcp:rules-without-server"
-                                    mcp.startsWith("mcp:type=") -> "$mcp;sid=$sid;delta=${text.startsWith("New messages")}"
+                                    mcp == "mcp:no-server-advertised" && "DELTA_CHECK" in text -> "$mcp$suffix"
+                                    mcp.startsWith("mcp:type=") -> "$mcp$suffix"
                                     else -> mcp
                                 }
                             } catch (e: Exception) {

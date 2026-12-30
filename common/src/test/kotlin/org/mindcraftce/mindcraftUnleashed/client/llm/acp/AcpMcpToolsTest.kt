@@ -179,13 +179,14 @@ class AcpMcpToolsTest {
         assertEquals(0, summary.externalToolCalls)
 
         // incremental turn on the task conversation reuses and rearms its MCP window
+        val reusedHistory = listOf(
+            sys,
+            ChatMessage("user", "do the thing"),
+            ChatMessage("assistant", withTool.content),
+            ChatMessage("user", "do it again"),
+        )
         val reusedWithTool = client.chatCompletion(
-            messages = listOf(
-                sys,
-                ChatMessage("user", "do the thing"),
-                ChatMessage("assistant", withTool.content),
-                ChatMessage("user", "do it again"),
-            ),
+            messages = reusedHistory,
             tools = schemasFor("echoTool"),
         )
         assertFalse(reusedWithTool.isError, "unexpected error: ${reusedWithTool.content}")
@@ -193,40 +194,71 @@ class AcpMcpToolsTest {
         assertTrue(";sid=$taskSid;delta=true" in (reusedWithTool.content ?: ""), "was: ${reusedWithTool.content}")
         assertEquals(1, reusedWithTool.externalToolCalls)
 
-        // switching the same conversation key to no tools drops the MCP session and stays tool-less across delta turns
+        // extending the same incremental history with no tools must still drop the MCP session (via kept.tools != toolNames)
+        val withoutToolsHistory = reusedHistory + listOf(
+            ChatMessage("assistant", reusedWithTool.content),
+            ChatMessage("user", "just reply DELTA_CHECK"),
+        )
         val withoutTools = client.chatCompletion(
-            messages = listOf(sys, ChatMessage("user", "just reply")),
+            messages = withoutToolsHistory,
             tools = null,
         )
         assertFalse(withoutTools.isError, "unexpected error: ${withoutTools.content}")
-        assertEquals("mcp:no-server-advertised", withoutTools.content)
+        assertTrue(withoutTools.content!!.startsWith("mcp:no-server-advertised;"), "was: ${withoutTools.content}")
+        assertTrue(";delta=false" in withoutTools.content, "was: ${withoutTools.content}")
+        val plainSid = withoutTools.content.substringAfter(";sid=").substringBefore(";")
+        assertTrue(plainSid != taskSid, "expected new session id, got $plainSid")
         assertEquals(0, withoutTools.externalToolCalls)
 
+        // incremental delta turn on the tool-less session reuses it without MCP or MCP_RULES
+        val deltaWithoutToolsHistory = withoutToolsHistory + listOf(
+            ChatMessage("assistant", withoutTools.content),
+            ChatMessage("user", "reply again DELTA_CHECK"),
+        )
         val deltaWithoutTools = client.chatCompletion(
-            messages = listOf(
-                sys,
-                ChatMessage("user", "just reply"),
-                ChatMessage("assistant", withoutTools.content),
-                ChatMessage("user", "reply again"),
-            ),
+            messages = deltaWithoutToolsHistory,
             tools = null,
         )
         assertFalse(deltaWithoutTools.isError, "unexpected error: ${deltaWithoutTools.content}")
-        assertEquals("mcp:no-server-advertised", deltaWithoutTools.content)
+        assertEquals("mcp:no-server-advertised;sid=$plainSid;delta=true", deltaWithoutTools.content)
         assertEquals(0, deltaWithoutTools.externalToolCalls)
 
+        // extending the incremental history back to tools (null -> otherTool) creates a fresh MCP session
+        val withOtherHistory = deltaWithoutToolsHistory + listOf(
+            ChatMessage("assistant", deltaWithoutTools.content),
+            ChatMessage("user", "do the other thing"),
+        )
         val withOtherTool = client.chatCompletion(
-            messages = listOf(sys, ChatMessage("user", "do the other thing")),
+            messages = withOtherHistory,
             tools = schemasFor("otherTool"),
         )
         assertFalse(withOtherTool.isError, "unexpected error: ${withOtherTool.content}")
         assertTrue("tools=1;first=otherTool" in (withOtherTool.content ?: ""), "was: ${withOtherTool.content}")
+        assertTrue(";delta=false" in (withOtherTool.content ?: ""), "was: ${withOtherTool.content}")
+        val otherSid = withOtherTool.content!!.substringAfter(";sid=").substringBefore(";")
+        assertTrue(otherSid != plainSid, "expected new session id, got $otherSid")
         assertEquals(1, withOtherTool.externalToolCalls)
+
+        // changing tool sets on incremental history (otherTool -> echoTool) also replaces the MCP session
+        val withEchoAgain = client.chatCompletion(
+            messages = withOtherHistory + listOf(
+                ChatMessage("assistant", withOtherTool.content),
+                ChatMessage("user", "switch back to echo"),
+            ),
+            tools = schemasFor("echoTool"),
+        )
+        assertFalse(withEchoAgain.isError, "unexpected error: ${withEchoAgain.content}")
+        assertTrue("tools=1;first=echoTool" in (withEchoAgain.content ?: ""), "was: ${withEchoAgain.content}")
+        assertTrue(";delta=false" in (withEchoAgain.content ?: ""), "was: ${withEchoAgain.content}")
+        val echoAgainSid = withEchoAgain.content!!.substringAfter(";sid=").substringBefore(";")
+        assertTrue(echoAgainSid != otherSid, "expected new session id, got $echoAgainSid")
+        assertEquals(1, withEchoAgain.externalToolCalls)
         assertEquals(
             listOf(
                 "echoTool" to """{"msg":"hi"}""",
                 "echoTool" to """{"msg":"hi"}""",
                 "otherTool" to """{"msg":"hi"}""",
+                "echoTool" to """{"msg":"hi"}""",
             ),
             executor.calls,
         )

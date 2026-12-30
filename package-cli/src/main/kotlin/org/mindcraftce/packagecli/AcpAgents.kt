@@ -18,11 +18,14 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
@@ -77,6 +80,7 @@ object AcpAgents {
         )
     }
 
+    @OptIn(ExperimentalPathApi::class)
     fun install(layout: Layout, agentId: String, launcher: String, log: (String) -> Unit, fetch: (String) -> String = ::get): String {
         log("Reading the ACP registry ($REGISTRY)")
         val b = build(fetch(REGISTRY), agentId, registryPlatform())
@@ -87,16 +91,17 @@ object AcpAgents {
         log("sha256 matches the registry")
         val dir = agents.resolve(agentId)
         val staging = agents.resolve("$agentId.part").toAbsolutePath().normalize()
-        staging.toFile().deleteRecursively()
+        // a tar can hold links, the path version deletes the link and not what it points to
+        staging.deleteRecursively()
         staging.createDirectories()
         Temurin.unpack(archive, staging)
         val cmd = staging.resolve(b.cmd.removePrefix("./")).normalize()
         if (!cmd.startsWith(staging) || !cmd.isRegularFile()) throw PackageException("$agentId: ${b.cmd} is not in the download")
-        dir.toFile().deleteRecursively()
+        dir.deleteRecursively()
         Files.move(staging, dir)
         val exe = dir.resolve(b.cmd.removePrefix("./")).normalize()
         // zip entries lose exec bits and the agent runs helper binaries inside its dir
-        dir.toFile().walk().filter { it.isFile }.forEach { it.setExecutable(true) }
+        Files.walk(dir).use { files -> files.filter { it.isRegularFile(LinkOption.NOFOLLOW_LINKS) }.forEach { it.toFile().setExecutable(true) } }
         dir.resolve("VERSION").writeText(b.version + "\n")
         if (!Platform.current().windows) {
             val bin = bin(layout).createDirectories()

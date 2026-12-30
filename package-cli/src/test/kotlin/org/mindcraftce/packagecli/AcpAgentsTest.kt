@@ -2,10 +2,13 @@ package org.mindcraftce.packagecli
 
 import kotlinx.serialization.json.JsonArray
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.condition.DisabledOnOs
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
+import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import org.mindcraftce.headlessmc.Platform
 import java.io.File
@@ -73,6 +76,21 @@ class AcpAgentsTest {
         val dir = installFrom(archive, "antigravity").home.resolve("agents/agent")
         assertEquals("binary", dir.resolve("antigravity").readText())
         assertTrue(Files.isExecutable(dir.resolve("antigravity")))
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    fun linksInAnArchiveDoNotReachOutsideFiles() {
+        val outside = tmp.resolve("outside").createDirectories().resolve("notes.txt")
+        outside.writeText("mine")
+        val src = tmp.resolve("src").createDirectories()
+        src.resolve("antigravity").writeText("binary")
+        Files.createSymbolicLink(src.resolve("link"), outside.parent)
+        val archive = tmp.resolve("cli.tar.gz")
+        assertEquals(0, ProcessBuilder("tar", "-czf", archive.toString(), "-C", src.toString(), "antigravity", "link").start().waitFor())
+        repeat(2) { installFrom(archive, "antigravity") }
+        assertEquals("mine", outside.readText())
+        assertFalse(Files.isExecutable(outside))
     }
 
     @Test

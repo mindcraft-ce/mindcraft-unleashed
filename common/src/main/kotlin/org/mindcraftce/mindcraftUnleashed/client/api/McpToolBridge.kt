@@ -24,6 +24,7 @@ interface McpToolExecutor {
     val perTurnCap: Int
     fun schemas(allowed: Set<String>?): List<ToolSchema>
     suspend fun execute(name: String, argsJson: String): String
+    fun forLane(lane: String): McpToolExecutor = this
 }
 
 object McpToolBridge {
@@ -39,12 +40,15 @@ object McpToolBridge {
         val token: String,
         internal val allowed: Set<String>,
         internal val cap: Int,
+        internal val executor: McpToolExecutor,
         private val port: Int,
         private val authKey: String,
     ) {
         internal val executedCalls = AtomicInteger(0)
         internal val executionLock = Mutex()
         @Volatile internal var open = true
+        // counts prompts, so a call still queued from an earlier one is not run in a later one
+        @Volatile internal var prompt = 0
         internal val running = AtomicInteger(0)
         @Volatile internal var lastActivityMs = System.currentTimeMillis()
 
@@ -71,13 +75,14 @@ object McpToolBridge {
         windows.clear()
     }
 
-    fun openWindow(allowed: Set<String>?): Window? {
-        val exec = executor ?: return null
+    fun openWindow(allowed: Set<String>?, lane: String = "main"): Window? {
+        val exec = executor?.forLane(lane) ?: return null
         val effective = allowed ?: exec.schemas(null).map { it.function.name }.toSet()
         val window = Window(
             token = UUID.randomUUID().toString().replace("-", ""),
             allowed = effective,
             cap = exec.perTurnCap,
+            executor = exec,
             port = port,
             authKey = authKey,
         )
@@ -93,6 +98,7 @@ object McpToolBridge {
     fun rearm(window: Window): Boolean {
         if (!windows.containsKey(window.token) || executor == null) return false
         window.executedCalls.set(0)
+        window.prompt++
         window.open = true
         return true
     }
@@ -157,10 +163,10 @@ object McpToolBridge {
             }
             "ping" -> result(id, buildJsonObject {})
             "tools/list" -> {
-                val exec = executor ?: return errorResponse(id, -32000, "Bridge detached")
+                if (executor == null) return errorResponse(id, -32000, "Bridge detached")
                 result(id, buildJsonObject {
                     putJsonArray("tools") {
-                        for (schema in exec.schemas(window.allowed)) {
+                        for (schema in window.executor.schemas(window.allowed)) {
                             add(buildJsonObject {
                                 put("name", schema.function.name)
                                 put("description", schema.function.description)
@@ -176,7 +182,7 @@ object McpToolBridge {
     }
 
     private fun handleToolCall(id: JsonElement, window: Window, params: JsonObject?): JsonObject {
-        val exec = executor ?: return errorResponse(id, -32000, "Bridge detached")
+        if (executor == null) return errorResponse(id, -32000, "Bridge detached")
         val name = params?.str("name") ?: return errorResponse(id, -32602, "Missing tool name")
         val argsJson = params.obj("arguments")?.toString() ?: "{}"
 
@@ -191,7 +197,9 @@ object McpToolBridge {
             put("isError", true)
         })
 
-        if (!window.open) return toolError("This tool window is closed; the turn is over.")
+        val closed = "This tool window is closed; the turn is over."
+        val prompt = window.prompt
+        if (!window.open) return toolError(closed)
         if (name !in window.allowed) {
             return toolError("Tool '$name' is not granted for this directive. " +
                 "Available: ${window.allowed.joinToString(", ")}")
@@ -206,8 +214,10 @@ object McpToolBridge {
         window.lastActivityMs = System.currentTimeMillis()
         val text = try {
             runBlocking {
-                window.executionLock.withLock { exec.execute(name, argsJson) }
-            }
+                window.executionLock.withLock {
+                    if (window.open && window.prompt == prompt) window.executor.execute(name, argsJson) else null
+                }
+            } ?: return toolError(closed)
         } catch (e: Exception) {
             logger.error("MCP tool '$name' failed", e)
             return toolError("Error executing '$name': ${e.message}")

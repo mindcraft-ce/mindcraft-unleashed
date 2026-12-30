@@ -465,21 +465,6 @@ class TaskLoop<T : ToolSpec>(private val agent: TaskHost<T>) {
         }
     }
 
-    private fun argsToJson(args: Map<String, Any?>): String = buildJsonObject {
-        for ((k, v) in args.entries.sortedBy { it.key }) {
-            when (v) {
-                is String -> put(k, v)
-                is Int -> put(k, v)
-                is Long -> put(k, v)
-                is Double -> put(k, v)
-                is Float -> put(k, v.toDouble())
-                is Boolean -> put(k, v)
-                null -> put(k, JsonNull)
-                else -> put(k, v.toString())
-            }
-        }
-    }.toString()
-
     private data class FailureKey(val tool: String, val args: String, val code: String)
 
     private class TurnTracker {
@@ -776,3 +761,18 @@ class TaskLoop<T : ToolSpec>(private val agent: TaskHost<T>) {
         return true
     }
 }
+
+internal fun argsToJson(args: Map<String, Any?>): String = buildJsonObject {
+    for ((k, v) in args.entries.sortedBy { it.key }) {
+        when (v) {
+            is String -> put(k, v)
+            is Int -> put(k, v)
+            is Long -> put(k, v)
+            is Double -> put(k, v)
+            is Float -> put(k, v.toDouble())
+            is Boolean -> put(k, v)
+            null -> put(k, JsonNull)
+            else -> put(k, v.toString())
+        }
+    }
+}.toString()

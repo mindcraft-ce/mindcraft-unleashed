@@ -22,6 +22,8 @@ import org.mindcraftce.mindcraftUnleashed.core.llm.model.ToolSchema
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolSpec
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolParameter
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolSchemas
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
 
 class BrainTest {
 
@@ -89,7 +91,8 @@ class BrainTest {
         }
 
         override fun brainToolSchemas() = ToolSchemas.schemasFor(tools.values)
-        override fun findBrainTool(name: String) = tools[name]
+        val extraTools = mutableMapOf<String, ToolSpec>()
+        override fun findBrainTool(name: String) = tools[name] ?: extraTools[name]
         override fun brainSystemPrompt() = "brain system"
         override fun brainStatusNote(wakeNote: String?) = listOfNotNull("STATUS", wakeNote).joinToString("\n")
         var taskStatus: String? = null
@@ -172,6 +175,106 @@ class BrainTest {
         assertTrue(host.directives.isEmpty())
         assertTrue(host.requests[0].any { it.content == "Steve: hi there" })
         assertEquals(ChatMessage("system", "brain system"), host.requests[0].first())
+    }
+
+    // an acp agent runs its tools over mcp while the model request is still open
+    private fun external(vararg names: String): String = runBlocking {
+        names.map { brain.runExternalToolCall(it, emptyMap()) }.last()
+    }
+
+    @Test
+    fun externalToolCallsJoinTheLiveTurn() {
+        host.script = {
+            external("recipe", "say")
+            text("Told Steve.")
+        }
+        playerSays("hi there")
+        assertEquals(listOf("recipe", "say"), host.ran)
+        assertEquals(1, host.requests.size)
+        assertTrue(host.directives.isEmpty(), "say already answered the player")
+        assertEquals("recipe,say", events.single { it.type == "brain_turn_end" }.data["tools"])
+
+        host.script = { text("ok") }
+        wake("event")
+        // strict chat apis reject a tool result without its call
+        val history = host.requests[1]
+        val reply = history.single { it.role == "assistant" }
+        assertEquals("Told Steve.", reply.content)
+        assertEquals(listOf("recipe", "say"), reply.toolCalls!!.map { it.function.name })
+        assertEquals(reply.toolCalls!!.map { it.id }, history.filter { it.role == "tool" }.map { it.toolCallId })
+    }
+
+    @Test
+    fun externalDirectTasksCountTowardsReTaskCooldown() {
+        host.goalManager.addGoal("build a base")
+        host.script = {
+            external("directTask")
+            text("Tasked.")
+        }
+        repeat(9) { wake("task_turn_end") }
+        assertTrue(events.any { it.type == "brain_cooldown" })
+    }
+
+    @Test
+    fun externalCaptureViewGetsAFollowUpWithTheFrame() {
+        val frame = ImageAttachment("QUJD", "image/jpeg")
+        host.extraTools["captureView"] = FakeBrainTool("captureView")
+        host.script = {
+            if (it == 0) {
+                assertEquals("ok: captureView", external("captureView"))
+                host.pendingFrame = frame
+            }
+            text("ok")
+        }
+        wake("event")
+        assertEquals(2, host.requests.size)
+        assertEquals(listOf(frame), host.requests[1].last().images)
+    }
+
+    @Test
+    fun externalCallStillRunningWhenTheRequestFailsIsCounted() {
+        val entered = CountDownLatch(1)
+        host.onTool = {
+            entered.countDown()
+            Thread.sleep(300)
+        }
+        host.script = {
+            thread { external("say") }
+            entered.await()
+            LlmResponse.error("ACP turn stopped")
+        }
+        playerSays("hi there")
+        assertEquals("say", events.single { it.type == "brain_turn_end" }.data["tools"])
+        assertTrue(host.directives.isEmpty())
+    }
+
+    @Test
+    fun externalQuickActionYieldsToANewerPlayerMessage() {
+        host.extraTools["quickAction"] = FakeBrainTool("quickAction")
+        host.onTool = {
+            now += 1
+            brain.onPlayerMessage("Steve", "wait, stop")
+        }
+        host.script = {
+            assertEquals("ok: quickAction", external("quickAction"))
+            assertTrue(external("directTask").startsWith("Error"))
+            text("ok")
+        }
+        wake("event")
+        assertEquals(listOf("quickAction"), host.ran)
+    }
+
+    @Test
+    fun externalToolCallsAreRefusedOutsideATurn() {
+        assertTrue(external("directTask").startsWith("Error"))
+        host.script = {
+            brain.reset()
+            assertTrue(external("directTask").startsWith("Error"))
+            text("ok")
+        }
+        wake("event")
+        assertEquals(1, host.requests.size)
+        assertTrue(host.ran.isEmpty())
     }
 
     @Test

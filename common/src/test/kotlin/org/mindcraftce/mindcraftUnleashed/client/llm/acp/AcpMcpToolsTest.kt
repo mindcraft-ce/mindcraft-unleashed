@@ -163,8 +163,37 @@ class AcpMcpToolsTest {
         )
         assertFalse(withTool.isError, "unexpected error: ${withTool.content}")
         assertTrue("tools=1;first=echoTool" in (withTool.content ?: ""), "was: ${withTool.content}")
+        assertTrue(";delta=false" in (withTool.content ?: ""), "was: ${withTool.content}")
+        val taskSid = withTool.content!!.substringAfter(";sid=").substringBefore(";")
         assertEquals(1, withTool.externalToolCalls)
+        assertFalse(McpToolBridge.isOpenWindowTool("echoTool"))
 
+        // interleaving a tool-less request on a separate conversation key (e.g. summary sharing taskBase)
+        // gets no MCP server and leaves the task conversation reusable
+        val summary = client.chatCompletion(
+            messages = listOf(ChatMessage("user", "summarize the conversation")),
+            tools = null,
+        )
+        assertFalse(summary.isError, "unexpected error: ${summary.content}")
+        assertEquals("mcp:no-server-advertised", summary.content)
+        assertEquals(0, summary.externalToolCalls)
+
+        // incremental turn on the task conversation reuses and rearms its MCP window
+        val reusedWithTool = client.chatCompletion(
+            messages = listOf(
+                sys,
+                ChatMessage("user", "do the thing"),
+                ChatMessage("assistant", withTool.content),
+                ChatMessage("user", "do it again"),
+            ),
+            tools = schemasFor("echoTool"),
+        )
+        assertFalse(reusedWithTool.isError, "unexpected error: ${reusedWithTool.content}")
+        assertTrue("tools=1;first=echoTool" in (reusedWithTool.content ?: ""), "was: ${reusedWithTool.content}")
+        assertTrue(";sid=$taskSid;delta=true" in (reusedWithTool.content ?: ""), "was: ${reusedWithTool.content}")
+        assertEquals(1, reusedWithTool.externalToolCalls)
+
+        // switching the same conversation key to no tools drops the MCP session and stays tool-less across delta turns
         val withoutTools = client.chatCompletion(
             messages = listOf(sys, ChatMessage("user", "just reply")),
             tools = null,
@@ -172,7 +201,19 @@ class AcpMcpToolsTest {
         assertFalse(withoutTools.isError, "unexpected error: ${withoutTools.content}")
         assertEquals("mcp:no-server-advertised", withoutTools.content)
         assertEquals(0, withoutTools.externalToolCalls)
-        assertFalse(McpToolBridge.isOpenWindowTool("echoTool"))
+
+        val deltaWithoutTools = client.chatCompletion(
+            messages = listOf(
+                sys,
+                ChatMessage("user", "just reply"),
+                ChatMessage("assistant", withoutTools.content),
+                ChatMessage("user", "reply again"),
+            ),
+            tools = null,
+        )
+        assertFalse(deltaWithoutTools.isError, "unexpected error: ${deltaWithoutTools.content}")
+        assertEquals("mcp:no-server-advertised", deltaWithoutTools.content)
+        assertEquals(0, deltaWithoutTools.externalToolCalls)
 
         val withOtherTool = client.chatCompletion(
             messages = listOf(sys, ChatMessage("user", "do the other thing")),
@@ -182,9 +223,50 @@ class AcpMcpToolsTest {
         assertTrue("tools=1;first=otherTool" in (withOtherTool.content ?: ""), "was: ${withOtherTool.content}")
         assertEquals(1, withOtherTool.externalToolCalls)
         assertEquals(
-            listOf("echoTool" to """{"msg":"hi"}""", "otherTool" to """{"msg":"hi"}"""),
+            listOf(
+                "echoTool" to """{"msg":"hi"}""",
+                "echoTool" to """{"msg":"hi"}""",
+                "otherTool" to """{"msg":"hi"}""",
+            ),
             executor.calls,
         )
+    }
+
+    @Test
+    fun sessionRecreatesWithMcpOnceBridgeAttaches() = runBlocking {
+        val config = LlmConfig(
+            provider = "acp",
+            acpCommand = fakeAgentCommand(),
+            acpExposeTools = true,
+            timeoutSeconds = 30,
+        )
+        val client = AcpClient(config, cwdOverride = workDir, lane = "task")
+        val sys = ChatMessage("system", "late bridge rules")
+
+        McpToolBridge.detach()
+        val beforeAttach = client.chatCompletion(
+            messages = listOf(sys, ChatMessage("user", "turn one")),
+            tools = schemasFor("echoTool"),
+        )
+        assertFalse(beforeAttach.isError, "unexpected error: ${beforeAttach.content}")
+        assertEquals("mcp:no-server-advertised", beforeAttach.content)
+        assertEquals(0, beforeAttach.externalToolCalls)
+
+        McpToolBridge.attach(executor, port = server.address.port, authKey = "test-key")
+        val afterAttach = client.chatCompletion(
+            messages = listOf(
+                sys,
+                ChatMessage("user", "turn one"),
+                ChatMessage("assistant", beforeAttach.content),
+                ChatMessage("user", "turn two"),
+            ),
+            tools = schemasFor("echoTool"),
+        )
+        assertFalse(afterAttach.isError, "unexpected error: ${afterAttach.content}")
+        assertTrue("tools=1;first=echoTool" in (afterAttach.content ?: ""), "was: ${afterAttach.content}")
+        assertTrue(";delta=false" in (afterAttach.content ?: ""), "was: ${afterAttach.content}")
+        assertEquals(1, afterAttach.externalToolCalls)
+        assertEquals(listOf("echoTool" to """{"msg":"hi"}"""), executor.calls)
     }
 
     @Test
@@ -196,9 +278,13 @@ class AcpMcpToolsTest {
             timeoutSeconds = 30,
         )
         val client = AcpClient(config, cwdOverride = workDir)
-        val response = client.chatCompletion(listOf(ChatMessage("user", "hi")))
+        val response = client.chatCompletion(
+            messages = listOf(ChatMessage("user", "hi")),
+            tools = schemasFor("echoTool"),
+        )
         assertFalse(response.isError, "unexpected error: ${response.content}")
         assertEquals("mcp:no-server-advertised", response.content)
         assertEquals(0, response.externalToolCalls)
+        assertTrue(executor.calls.isEmpty())
     }
 }

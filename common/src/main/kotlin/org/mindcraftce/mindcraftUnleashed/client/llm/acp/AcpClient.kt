@@ -243,7 +243,7 @@ class AcpClient(
         val prints = messages.map(::fingerprint)
         val kept = synchronized(conversations) { conversations[key] }
         if (kept != null && config.acpReuseSession && kept.generation == connection.generation &&
-            kept.tools == toolNames && (kept.window == null || McpToolBridge.rearm(kept.window))) {
+            kept.tools == toolNames && (if (kept.window == null) (toolNames == null || !McpToolBridge.isAttached) else McpToolBridge.rearm(kept.window))) {
             val same = prints.zip(kept.sent).takeWhile { (a, b) -> a == b }.size
             if (same >= kept.sent.size - 1 && same > 0 && prints.size > same) {
                 kept.sent = prints
@@ -263,27 +263,32 @@ class AcpClient(
                 logger.warn("$tag: acpExposeTools=true but the MCP bridge is not attached (api.enabled=false or agent not started); the agent gets no tools")
             }
         } else null
-        val created = newSession(buildJsonObject {
-            put("cwd", workspaceDir().toString())
-            putJsonArray("mcpServers") {
-                if (window != null) add(buildJsonObject {
-                    put("type", "http")
-                    put("name", "mindcraft")
-                    put("url", window.url)
-                    putJsonArray("headers") {
-                        window.authHeader?.let { header ->
-                            add(buildJsonObject {
-                                put("name", "Authorization")
-                                put("value", header)
-                            })
+        val conv = try {
+            val created = newSession(buildJsonObject {
+                put("cwd", workspaceDir().toString())
+                putJsonArray("mcpServers") {
+                    if (window != null) add(buildJsonObject {
+                        put("type", "http")
+                        put("name", "mindcraft")
+                        put("url", window.url)
+                        putJsonArray("headers") {
+                            window.authHeader?.let { header ->
+                                add(buildJsonObject {
+                                    put("name", "Authorization")
+                                    put("value", header)
+                                })
+                            }
                         }
-                    }
-                })
-            }
-        })
-        val sid = created.str("sessionId") ?: error("agent returned no sessionId")
-        applySessionSettings(sid, created)
-        val conv = Conversation(sid, prints, toolNames, window, connection.generation, null)
+                    })
+                }
+            })
+            val sid = created.str("sessionId") ?: error("agent returned no sessionId")
+            applySessionSettings(sid, created)
+            Conversation(sid, prints, toolNames, window, connection.generation, null)
+        } catch (e: Throwable) {
+            window?.let(McpToolBridge::closeWindow)
+            throw e
+        }
         synchronized(conversations) {
             conversations[key] = conv
             while (conversations.size > MAX_CONVERSATIONS) conversations.remove(conversations.keys.first())?.window?.let(McpToolBridge::closeWindow)

@@ -103,7 +103,7 @@ object FakeAcpAgent {
         val mode = args.firstOrNull() ?: "happy"
         var pendingPromptId: JsonElement? = null
         var pendingPromptSession = ""
-        var advertisedMcpServers: JsonElement? = null
+        val sessionMcpServers = mutableMapOf<String, JsonElement?>()
         var model = "default"
         var effort = "medium"
         var legacyModel = "gpt-a[medium]"
@@ -212,8 +212,9 @@ object FakeAcpAgent {
 
                 "session/new" -> {
                     sessions++
+                    val sid = "sess_fake_$sessions"
                     sessionCwd = params?.get("cwd")?.jsonPrimitive?.content ?: "."
-                    advertisedMcpServers = params?.get("mcpServers")
+                    sessionMcpServers[sid] = params?.get("mcpServers")
                     if (mode == "auth" && !authed) send(buildJsonObject {
                         put("jsonrpc", "2.0")
                         put("id", id!!)
@@ -222,7 +223,7 @@ object FakeAcpAgent {
                             put("message", "Authentication required")
                         })
                     }) else result(id!!, buildJsonObject {
-                        put("sessionId", "sess_fake_$sessions")
+                        put("sessionId", sid)
                         when (mode) {
                             "options" -> put("configOptions", buildJsonArray {
                                 add(select("model", "model", model, "default", "sonnet", "opus"))
@@ -378,9 +379,12 @@ object FakeAcpAgent {
                         }
                         "mcp" -> {
                             val report = try {
-                                val mcp = runMcpConversation(advertisedMcpServers)
-                                if (mcp == "mcp:no-server-advertised" && "'mindcraft' MCP server" in text) "mcp:rules-without-server"
-                                else mcp
+                                val mcp = runMcpConversation(sessionMcpServers[sid])
+                                when {
+                                    mcp == "mcp:no-server-advertised" && "'mindcraft' MCP server" in text -> "mcp:rules-without-server"
+                                    mcp.startsWith("mcp:type=") -> "$mcp;sid=$sid;delta=${text.startsWith("New messages")}"
+                                    else -> mcp
+                                }
                             } catch (e: Exception) {
                                 "mcp:error=${e.message}"
                             }

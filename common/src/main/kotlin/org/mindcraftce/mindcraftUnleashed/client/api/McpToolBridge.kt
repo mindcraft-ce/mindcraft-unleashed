@@ -64,6 +64,8 @@ object McpToolBridge {
 
     private val windows = ConcurrentHashMap<String, Window>()
 
+    val isAttached: Boolean get() = executor != null
+
     fun attach(executor: McpToolExecutor, port: Int, authKey: String) {
         this.executor = executor
         this.port = port
@@ -75,12 +77,12 @@ object McpToolBridge {
         windows.clear()
     }
 
-    fun openWindow(allowed: Set<String>?, lane: String = "main"): Window? {
+    fun openWindow(allowed: Set<String>, lane: String = "main"): Window? {
+        if (allowed.isEmpty()) return null
         val exec = executor?.forLane(lane) ?: return null
-        val effective = allowed ?: exec.schemas(null).map { it.function.name }.toSet()
         val window = Window(
             token = UUID.randomUUID().toString().replace("-", ""),
-            allowed = effective,
+            allowed = allowed.toSet(),
             cap = exec.perTurnCap,
             executor = exec,
             port = port,

@@ -37,6 +37,7 @@ class McpToolBridgeTest {
     }
 
     private lateinit var executor: FakeExecutor
+    private val allTools = setOf("echoA", "echoB")
 
     @BeforeEach
     fun setUp() {
@@ -61,7 +62,7 @@ class McpToolBridgeTest {
 
     @Test
     fun initializeNegotiatesProtocolVersion() {
-        val window = McpToolBridge.openWindow(null)!!
+        val window = McpToolBridge.openWindow(allTools)!!
         val known = McpToolBridge.handleMessage(
             window.token,
             rpc(1, "initialize", """{"protocolVersion":"2025-03-26"}"""),
@@ -83,7 +84,7 @@ class McpToolBridgeTest {
 
     @Test
     fun notificationsReturnNull() {
-        val window = McpToolBridge.openWindow(null)!!
+        val window = McpToolBridge.openWindow(allTools)!!
         assertNull(McpToolBridge.handleMessage(
             window.token,
             """{"jsonrpc":"2.0","method":"notifications/initialized"}""",
@@ -101,7 +102,7 @@ class McpToolBridgeTest {
 
     @Test
     fun toolsCallExecutesAndReturnsText() {
-        val window = McpToolBridge.openWindow(null)!!
+        val window = McpToolBridge.openWindow(allTools)!!
         val text = callTool(window.token, 1, "echoA")
         assertEquals("""did:echoA:{"msg":"hi"}""", text)
         assertEquals(1, window.executed)
@@ -118,7 +119,7 @@ class McpToolBridgeTest {
 
     @Test
     fun callBudgetEnforcedPerWindow() {
-        val window = McpToolBridge.openWindow(null)!!
+        val window = McpToolBridge.openWindow(allTools)!!
         callTool(window.token, 1, "echoA")
         callTool(window.token, 2, "echoB")
         val third = callTool(window.token, 3, "echoA")
@@ -128,7 +129,7 @@ class McpToolBridgeTest {
 
     @Test
     fun closedWindowRejectsCalls() {
-        val window = McpToolBridge.openWindow(null)!!
+        val window = McpToolBridge.openWindow(allTools)!!
         McpToolBridge.closeWindow(window)
         val response = McpToolBridge.handleMessage(
             window.token,
@@ -139,7 +140,7 @@ class McpToolBridgeTest {
 
     @Test
     fun unknownMethodReturnsMethodNotFound() {
-        val window = McpToolBridge.openWindow(null)!!
+        val window = McpToolBridge.openWindow(allTools)!!
         val response = McpToolBridge.handleMessage(window.token, rpc(1, "resources/list"))!!
         assertEquals("-32601", response["error"]!!.jsonObject["code"]!!.jsonPrimitive.content)
     }
@@ -159,7 +160,7 @@ class McpToolBridgeTest {
                 return "ok"
             }
         }, port = 8081, authKey = "")
-        val window = McpToolBridge.openWindow(null)!!
+        val window = McpToolBridge.openWindow(allTools)!!
         val first = CompletableFuture.supplyAsync { callTool(window.token, 1, "echoA") }
         entered.await()
         val queued = CompletableFuture.supplyAsync { callTool(window.token, 2, "echoB") }
@@ -179,5 +180,14 @@ class McpToolBridgeTest {
         assertTrue(!McpToolBridge.isOpenWindowTool("echoB"))
         McpToolBridge.closeWindow(window)
         assertTrue(!McpToolBridge.isOpenWindowTool("echoA"))
+    }
+
+    @Test
+    fun emptyAllowedSetOpensNoWindow() {
+        assertTrue(McpToolBridge.isAttached)
+        assertNull(McpToolBridge.openWindow(emptySet()))
+        McpToolBridge.detach()
+        assertTrue(!McpToolBridge.isAttached)
+        assertNull(McpToolBridge.openWindow(allTools))
     }
 }

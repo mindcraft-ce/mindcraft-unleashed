@@ -7,6 +7,9 @@ import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
+import org.mindcraftce.mindcraftUnleashed.client.drainMainThreadTasks
+import org.mindcraftce.mindcraftUnleashed.client.rescheduleMainThreadDrain
+import org.mindcraftce.mindcraftUnleashed.client.shutdownMainThreadTasks
 import org.mindcraftce.mindcraftUnleashed.client.api.ApiServer
 import org.mindcraftce.mindcraftUnleashed.client.compat.KEYBOARD_INPUT
 import org.mindcraftce.mindcraftUnleashed.client.config.MindcraftConfig
@@ -77,6 +80,7 @@ object ClientHooks {
 
     private fun stopAll() {
         if (!stopped.compareAndSet(false, true)) return
+        shutdownMainThreadTasks()
         runCatching { agent?.shutdown() }
         runCatching { apiServer?.stop() }
     }
@@ -99,6 +103,7 @@ object ClientHooks {
 
     fun onClientTickEnd(client: Minecraft) {
         watchForExit()
+        drainMainThreadTasks()
         agent?.tick()
         AutoConnect.tick(client)
     }
@@ -160,7 +165,10 @@ object ClientHooks {
 
     fun onJoin(client: Minecraft) = AutoConnect.onJoin(client)
 
-    fun onDisconnect() = AutoConnect.onDisconnect()
+    fun onDisconnect() {
+        rescheduleMainThreadDrain()
+        AutoConnect.onDisconnect()
+    }
 
     val keyCategoryId: Identifier = Identifier.fromNamespaceAndPath("mindcraft-unleashed", "main")
 

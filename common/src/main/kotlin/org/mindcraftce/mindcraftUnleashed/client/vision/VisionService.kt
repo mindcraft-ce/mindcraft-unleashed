@@ -16,13 +16,13 @@ import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.LightLayer
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
+import org.mindcraftce.mindcraftUnleashed.client.opt.HeadlessRuntime
 import org.mindcraftce.mindcraftUnleashed.core.api.BrainEventBus
 import org.mindcraftce.mindcraftUnleashed.core.config.LlmConfig
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.ImageAttachment
 import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.slf4j.LoggerFactory
 import java.util.Base64
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
@@ -55,11 +55,12 @@ class VisionService(private val agent: Agent) {
     private val seqCounter = AtomicLong(0)
     private val lastConsumedAt = AtomicLong(0)
     private val renderMutex = Mutex()
-    private val screenshotUnavailable = AtomicBoolean(false)
+    private val screenshotFallback = ScreenshotFallback(headless = HeadlessRuntime.isHeadless())
     private var loopJob: Job? = null
     private val frameParts = FramePartsCache()
 
     fun start() {
+        screenshotFallback.reset()
         if (loopJob?.isActive == true) return
         loopJob = agent.scope.launch { periodicLoop() }
     }
@@ -92,8 +93,8 @@ class VisionService(private val agent: Agent) {
 
     fun activeSource(): String = when {
         cfg.source == "raycast" -> "raycast"
-        screenshotUnavailable.get() -> "raycast"
         cfg.source == "screenshot" -> "screenshot"
+        screenshotFallback.inFallback(System.currentTimeMillis()) -> "raycast"
         else -> frameRef.get()?.source ?: "auto"
     }
 
@@ -107,22 +108,25 @@ class VisionService(private val agent: Agent) {
             releaseIdleCache(clearTextures = false)
             return
         }
+        if (!usingRaycast()) {
+            if (frameRef.get()?.source == "screenshot") releaseIdleCache(clearTextures = false)
+            return
+        }
         if (cfg.captureIntervalMs <= 0) return // on demand renders fill the cache themselves
-        if (!usingRaycast()) return
         cacheWarm = true
         texturesWarm = true
         cache.refresh(budgetNanos = 1_500_000, radiusBlocks = cfg.maxDistance)
     }
 
-    private fun usingRaycast(): Boolean =
-        cfg.source == "raycast" || (cfg.source == "auto" && screenshotUnavailable.get())
+    private fun usingRaycast(nowMs: Long = System.currentTimeMillis()): Boolean =
+        cfg.source == "raycast" || (cfg.source == "auto" && screenshotFallback.inFallback(nowMs))
 
     // callers share one render, do not call on main thread
     suspend fun captureNow(maxAgeMs: Long): VisionFrame? = capture(maxAgeMs, consumer = true)
 
     private suspend fun capture(maxAgeMs: Long, consumer: Boolean): VisionFrame? {
         if (!cfg.enabled) return null
-        if (agent.client.player == null || agent.client.level == null) return null
+        if (!agent.isConnected) return null
         if (consumer) noteConsumed()
         fresh(maxAgeMs)?.let { return it }
         return renderMutex.withLock {
@@ -154,7 +158,7 @@ class VisionService(private val agent: Agent) {
             val interval = cfg.captureIntervalMs
             delay(if (interval > 0) interval else 1_000)
             if (!cfg.enabled || interval <= 0) continue
-            if (agent.client.player == null || agent.client.level == null) continue
+            if (!agent.isConnected) continue
             if (System.currentTimeMillis() - lastConsumedAt.get() > cfg.idlePauseMs) continue
             try {
                 capture(maxAgeMs = interval / 2, consumer = false)
@@ -167,22 +171,51 @@ class VisionService(private val agent: Agent) {
     }
 
     private suspend fun renderFrame(): VisionFrame? {
+        if (!agent.isConnected) return null
         val started = System.currentTimeMillis()
         val (w, h) = dims()
 
-        if (cfg.source != "raycast" && !screenshotUnavailable.get()) {
-            val shot = runCatching { ScreenshotSource.capture(agent.client) }.getOrNull()
+        val tryScreenshot = when (cfg.source) {
+            "raycast" -> false
+            "screenshot" -> true
+            else -> screenshotFallback.shouldTryScreenshot(started)
+        }
+        if (tryScreenshot) {
+            val shot = try {
+                ScreenshotSource.capture(agent.client)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logger.debug("vision: GL screenshot capture failed: {}", e.message)
+                null
+            }
             if (shot != null) {
+                if (screenshotFallback.recordSuccess()) {
+                    logger.info("vision: GL screenshot recovered, switching back from CPU raycaster")
+                }
                 val jpeg = FrameComposer.encodeJpeg(ScreenshotSource.scaleTo(shot, w, h), cfg.jpegQuality)
                 if (agent.config.training.capture) frameParts.put(jpeg, FrameParts("screenshot", null, emptyList()))
                 return publish(jpeg, w, h, started, "screenshot")
             }
+            if (!agent.isConnected) return null
             if (cfg.source == "screenshot") {
                 logger.warn("vision: source=screenshot but the framebuffer capture produced nothing (headless?)")
                 return null
             }
-            screenshotUnavailable.set(true)
-            logger.info("vision: GL screenshot unavailable, falling back to the CPU raycaster for this session")
+            val failed = screenshotFallback.recordFailure(System.currentTimeMillis())
+            when (failed.outcome) {
+                ScreenshotFallback.FailureOutcome.TRANSIENT ->
+                    logger.debug(
+                        "vision: GL screenshot attempt {} failed, falling back to CPU raycaster for this frame",
+                        failed.consecutiveFailures
+                    )
+                ScreenshotFallback.FailureOutcome.BACKOFF ->
+                    logger.info(
+                        "vision: GL screenshot unavailable ({} consecutive failures), using CPU raycaster for {}s",
+                        failed.consecutiveFailures,
+                        failed.backoffMs / 1000
+                    )
+            }
         }
 
         val built = onMainThread { buildScene() } ?: return null

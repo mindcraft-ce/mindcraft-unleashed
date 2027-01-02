@@ -1,45 +1,44 @@
 package org.mindcraftce.mindcraftUnleashed.client.vision
 
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import net.minecraft.client.Minecraft
 import net.minecraft.client.Screenshot
 import org.mindcraftce.mindcraftUnleashed.client.compat.mainTarget
+import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import java.awt.image.BufferedImage
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
 
 // captures minecraft's main framebuffer, returning null on timeout or blank frame (e.g. headlessmc) so VisionService falls back to raycasting
 object ScreenshotSource {
 
     suspend fun capture(client: Minecraft, timeoutMs: Long = 3_000): BufferedImage? {
         val img = withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine<BufferedImage?> { cont ->
-                val resumed = AtomicBoolean(false)
-                fun finish(v: BufferedImage?) {
-                    if (resumed.compareAndSet(false, true) && cont.isActive) cont.resume(v)
+            val deferred = CompletableDeferred<BufferedImage?>()
+            onMainThread {
+                if (client.player == null || client.level == null) {
+                    deferred.complete(null)
+                    return@onMainThread
                 }
-                client.execute {
-                    try {
-                        Screenshot.takeScreenshot(client.mainTarget()) { native ->
-                            try {
-                                val w = native.width
-                                val h = native.height
-                                val pixels = native.pixels
-                                val bi = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
-                                bi.setRGB(0, 0, w, h, pixels, 0, w)
-                                finish(bi)
-                            } catch (_: Throwable) {
-                                finish(null)
-                            } finally {
-                                runCatching { native.close() }
-                            }
+                try {
+                    Screenshot.takeScreenshot(client.mainTarget()) { native ->
+                        try {
+                            val w = native.width
+                            val h = native.height
+                            val pixels = native.pixels
+                            val bi = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+                            bi.setRGB(0, 0, w, h, pixels, 0, w)
+                            deferred.complete(bi)
+                        } catch (_: Throwable) {
+                            deferred.complete(null)
+                        } finally {
+                            runCatching { native.close() }
                         }
-                    } catch (_: Throwable) {
-                        finish(null)
                     }
+                } catch (_: Throwable) {
+                    deferred.complete(null)
                 }
             }
+            deferred.await()
         } ?: return null
         return if (looksBlank(img)) null else img
     }

@@ -18,6 +18,11 @@ public final class org/mindcraftce/mindcraftUnleashed/core/SerializationKt {
 
 public abstract interface class org/mindcraftce/mindcraftUnleashed/core/agent/AgentHost {
 	public abstract fun getEvents ()Lorg/mindcraftce/mindcraftUnleashed/core/api/AgentEvents;
+	public fun isConnected ()Z
+}
+
+public final class org/mindcraftce/mindcraftUnleashed/core/agent/AgentHost$DefaultImpls {
+	public static fun isConnected (Lorg/mindcraftce/mindcraftUnleashed/core/agent/AgentHost;)Z
 }
 
 public final class org/mindcraftce/mindcraftUnleashed/core/agent/BaseRelocation {
@@ -136,6 +141,7 @@ public final class org/mindcraftce/mindcraftUnleashed/core/agent/BrainHost$Defau
 	public static fun brainVisionFrame (Lorg/mindcraftce/mindcraftUnleashed/core/agent/BrainHost;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun drainBrainVisionFrame (Lorg/mindcraftce/mindcraftUnleashed/core/agent/BrainHost;)Lorg/mindcraftce/mindcraftUnleashed/core/llm/model/ImageAttachment;
 	public static fun getBrainSummarizer (Lorg/mindcraftce/mindcraftUnleashed/core/agent/BrainHost;)Lorg/mindcraftce/mindcraftUnleashed/core/llm/LlmClient;
+	public static fun isConnected (Lorg/mindcraftce/mindcraftUnleashed/core/agent/BrainHost;)Z
 	public static fun prepareBrainTurn (Lorg/mindcraftce/mindcraftUnleashed/core/agent/BrainHost;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
@@ -1436,6 +1442,7 @@ public abstract interface class org/mindcraftce/mindcraftUnleashed/core/agent/Ta
 
 public final class org/mindcraftce/mindcraftUnleashed/core/agent/TaskHost$DefaultImpls {
 	public static fun buildDirectiveMessage (Lorg/mindcraftce/mindcraftUnleashed/core/agent/TaskHost;Lorg/mindcraftce/mindcraftUnleashed/core/agent/TaskDirective;)Ljava/lang/String;
+	public static fun isConnected (Lorg/mindcraftce/mindcraftUnleashed/core/agent/TaskHost;)Z
 	public static synthetic fun sendChatRp$default (Lorg/mindcraftce/mindcraftUnleashed/core/agent/TaskHost;Ljava/lang/String;Ljava/lang/String;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
 

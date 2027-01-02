@@ -132,6 +132,7 @@ class Agent(
 
     val budget = BudgetGuard({ config.llm.budget }, store = BudgetDayFile(dataDir.resolve("budget.json")), onChange = ::onBudgetChange)
     override val llmPaused: Boolean get() = budget.paused
+    override val isConnected: Boolean get() = client.player != null && client.level != null
 
     // has to exist before llms since it wraps every role's client
     val training = TrainingService(this)
@@ -603,7 +604,7 @@ class Agent(
     }
 
     fun tick() {
-        val connected = client.player != null && client.level != null
+        val connected = isConnected
         deathWatcher.tick()
         if (connected) modeRunner.tick()
         idleLook.tick(client)
@@ -625,18 +626,20 @@ class Agent(
 
         if (++goalCheckTickCounter >= 20) {
             goalCheckTickCounter = 0
-            val autoCompleted = goalManager.checkAutomaticGoals { target ->
-                when (target) {
-                    is GoalTarget.InventoryItem -> inventoryOps.countItem(Identifier.parse(target.itemId)) >= target.count
-                    is GoalTarget.LocationReached -> client.player?.blockPosition()?.let { pos ->
-                        (target.x == null || abs(pos.x - target.x) <= target.tolerance) &&
-                            (target.y == null || abs(pos.y - target.y) <= target.tolerance) &&
-                            (target.z == null || abs(pos.z - target.z) <= target.tolerance)
-                    } == true
+            if (connected) {
+                val autoCompleted = goalManager.checkAutomaticGoals { target ->
+                    when (target) {
+                        is GoalTarget.InventoryItem -> inventoryOps.countItem(Identifier.parse(target.itemId)) >= target.count
+                        is GoalTarget.LocationReached -> client.player?.blockPosition()?.let { pos ->
+                            (target.x == null || abs(pos.x - target.x) <= target.tolerance) &&
+                                (target.y == null || abs(pos.y - target.y) <= target.tolerance) &&
+                                (target.z == null || abs(pos.z - target.z) <= target.tolerance)
+                        } == true
+                    }
                 }
+                autoCompleted.forEach { logger.info("Auto-completed goal from world state: $it") }
+                if (autoCompleted.isNotEmpty()) onGoalCompleted()
             }
-            autoCompleted.forEach { logger.info("Auto-completed goal from world state: $it") }
-            if (autoCompleted.isNotEmpty()) onGoalCompleted()
         }
 
         if (++driveTickCounter >= 20) {
@@ -823,7 +826,7 @@ class Agent(
     }
 
     private fun tickPeriodicReflection() {
-        if (!config.behavior.brainEnabled || !config.behavior.effectiveReflector || client.player == null || llmPaused) return
+        if (!config.behavior.brainEnabled || !config.behavior.effectiveReflector || !isConnected || llmPaused) return
         val now = System.currentTimeMillis()
         if (!hasActivitySinceLastReflect || now - lastPeriodicReflectAt < PERIODIC_REFLECT_INTERVAL_MS) return
         lastPeriodicReflectAt = now
@@ -1308,7 +1311,7 @@ class Agent(
     }
 
     override fun scheduleGoalCheck() {
-        if (!decisions.enabled || !decisions.settings.goalCheck) return
+        if (!isConnected || !decisions.enabled || !decisions.settings.goalCheck) return
         val now = System.currentTimeMillis()
         if (now - lastGoalCheckAt < GOAL_CHECK_INTERVAL_MS) return
         lastGoalCheckAt = now

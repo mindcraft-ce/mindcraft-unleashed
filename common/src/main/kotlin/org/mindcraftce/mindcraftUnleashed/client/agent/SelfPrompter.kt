@@ -33,6 +33,10 @@ class SelfPrompter(private val agent: Agent) {
     }
 
     fun tick() {
+        if (!agent.isConnected) {
+            idleTicks = 0
+            return
+        }
         val activeGoal = agent.goalManager.getActiveGoal()
         currentGoal = activeGoal?.description
 

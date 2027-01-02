@@ -51,6 +51,7 @@ class BrainTest {
         override var selfPrompterDormant = false
         override var recoveryInFlight = false
         override var llmPaused = false
+        override var isConnected = true
         override var brainNativeToolCalls = true
         override var currentAction: String? = null
         override var currentActionAgeMs = -1L
@@ -1013,6 +1014,58 @@ class BrainTest {
         assertTrue(host.requests[0].last().content!!.startsWith("pulse=1"))
         assertTrue(host.requests[1].last().content!!.startsWith("pulse=2"))
         b.shutdown()
+    }
+
+    @Test
+    fun disconnectedHostSkipsCheckInsAndDropsWakesUntilReconnected() {
+        host.goalManager.addGoal("build a base")
+        host.isConnected = false
+        host.script = { calls("wait") }
+
+        assertNull(secondsToNextCheckIn(limitS = 300))
+        wake("checkin")
+        wake("idle")
+        wake("event")
+        brain.onPlayerMessage("Steve", "are you there?")
+        runBlocking { brain.handleWake(brain.takePendingWake()!!) }
+        assertTrue(host.requests.isEmpty())
+        assertTrue(host.directives.isEmpty())
+        assertEquals(0, host.statusAsks)
+
+        host.isConnected = true
+        assertEquals(60, secondsToNextCheckIn(limitS = 120))
+        assertEquals(1, host.requests.size)
+    }
+
+    @Test
+    fun disconnectDuringPrepareOrInFlightCallAbortsBrainTurn() {
+        val disconnectingPrepare = object : BrainHost<ToolSpec> by host {
+            override suspend fun prepareBrainTurn() {
+                host.isConnected = false
+            }
+        }
+        val b1 = Brain(disconnectingPrepare, minIntervalMs = 0, clock = { now }, eventDebounceMs = 0)
+        host.isConnected = true
+        host.script = { calls("directTask") }
+        runBlocking { b1.handleWake("event@${now + 1}") }
+        assertTrue(host.requests.isEmpty())
+        assertTrue(host.ran.isEmpty())
+        b1.shutdown()
+
+        host.isConnected = true
+        host.script = {
+            host.isConnected = false
+            calls("recipe")
+        }
+        wake("event")
+        assertEquals(1, host.requests.size)
+        assertTrue(host.ran.isEmpty(), "Should not run tools or loop for another LLM call after disconnect")
+    }
+
+    @Test
+    fun disconnectedTaskTurnEndDoesNotWakeBrain() {
+        brain.onTaskTurnEnd("disconnected", "2", progress = false)
+        assertNull(brain.takePendingWake())
     }
 
     private lateinit var brain2: Brain<ToolSpec>

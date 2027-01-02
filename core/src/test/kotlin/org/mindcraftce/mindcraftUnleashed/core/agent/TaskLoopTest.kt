@@ -99,6 +99,8 @@ class TaskLoopTest {
         override val goalManager = GoalManager()
         override val currentDirective get() = directive
         override var llmPaused = false
+        override var isConnected = true
+        var goalChecks = 0
 
         override fun taskLlmConfigFor(directive: TaskDirective?) = llmConfig
         override fun taskLlmFor(directive: TaskDirective?) = llm
@@ -144,7 +146,9 @@ class TaskLoopTest {
             loop.turnHandoff = "blocked"
             blocker = reason
         }
-        override fun scheduleGoalCheck() {}
+        override fun scheduleGoalCheck() {
+            goalChecks++
+        }
         override suspend fun sendChatRp(message: String, targetPlayer: String?, fromTask: Boolean): Boolean {
             chats += message
             return true
@@ -1031,5 +1035,27 @@ class TaskLoopTest {
             "Queued note should survive stop() unwind and reach the follow-up turn"
         )
         assertEquals(listOf("stopped", "done"), turnEnds.map { it.data["end_reason"] })
+    }
+
+    @Test
+    fun disconnectedHostSkipsLlmAndExitsCleanlyMidTurn() {
+        val h = host()
+        h.isConnected = false
+        h.script = { calls(mineLog) }
+        h.run()
+        assertTrue(h.requests.isEmpty())
+        assertTrue(turnEnds.isEmpty())
+        assertEquals(0, h.goalChecks)
+
+        h.isConnected = true
+        h.onTool = { _, _ ->
+            h.isConnected = false
+            "Not connected"
+        }
+        h.script = { listOf(calls(mineLog), calls(done))[it] }
+        h.run()
+        assertEquals(1, h.requests.size)
+        assertEquals("disconnected", endReason)
+        assertEquals(0, h.goalChecks)
     }
 }

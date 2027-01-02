@@ -68,7 +68,7 @@ class TaskLoop<T : ToolSpec>(private val agent: TaskHost<T>) {
 
     fun enqueueNote(sender: String, content: String) {
         pendingSystemNotes.add(sender to content)
-        if (!processing.get()) agent.scope.launch { run(null, null) }
+        if (!processing.get() && agent.isConnected) agent.scope.launch { run(null, null) }
     }
 
     fun removeQueuedNotesFrom(sender: String) {
@@ -91,6 +91,7 @@ class TaskLoop<T : ToolSpec>(private val agent: TaskHost<T>) {
             val hadNotes = drainSystemNotes()
             if (message == null && !hadNotes) return
             if (stopRequested || stopEpoch.get() != turnStopEpoch) return
+            if (!agent.isConnected) return
             agent.history.foldIfNeeded()
             var commandsRun = 0
             var iterations = 0
@@ -114,6 +115,10 @@ class TaskLoop<T : ToolSpec>(private val agent: TaskHost<T>) {
                 }
                 if (stopRequested || stopEpoch.get() != turnStopEpoch) {
                     if (turnHandoff == null) turnHandoff = "stopped"
+                    break
+                }
+                if (!agent.isConnected) {
+                    turnHandoff = "disconnected"
                     break
                 }
                 drainSystemNotes()
@@ -199,6 +204,10 @@ class TaskLoop<T : ToolSpec>(private val agent: TaskHost<T>) {
                     break
                 }
                 if (stopRequested) break
+                if (!agent.isConnected) {
+                    turnHandoff = "disconnected"
+                    break
+                }
                 if (directiveReplaced(directive)) {
                     noteDirectiveChanged(response.toolCalls?.size ?: ToolParser.parse(response.content.orEmpty(), agent::findTool).size)
                     if (agent.currentDirective == null) break
@@ -391,7 +400,7 @@ class TaskLoop<T : ToolSpec>(private val agent: TaskHost<T>) {
             }
 
             val goalInProgress = agent.goalManager.getActiveGoal()
-            agent.scheduleGoalCheck()
+            if (turnHandoff != "disconnected" && agent.isConnected) agent.scheduleGoalCheck()
             agent.events.emit("turn_end", mapOf(
                 "commands_run" to commandsRun.toString(),
                 "budget" to budget.toString(),
@@ -411,7 +420,7 @@ class TaskLoop<T : ToolSpec>(private val agent: TaskHost<T>) {
             processing.set(false)
         }
         // catch notes queued between the last drain and releasing processing
-        if (pendingSystemNotes.isNotEmpty()) agent.scope.launch { run(null, null) }
+        if (pendingSystemNotes.isNotEmpty() && agent.isConnected) agent.scope.launch { run(null, null) }
     }
 
     private fun directiveReplaced(directive: TaskDirective?) =

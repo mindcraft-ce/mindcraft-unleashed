@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -44,7 +45,7 @@ class AcpClient(
     private val cwdOverride: Path? = null,
     private val lane: String = "main",
     private val jailReadRoots: List<Path> = emptyList(),
-) : LlmClient {
+) : LlmClient, AutoCloseable {
     override val providerName = "acp:${config.provider.trim().lowercase()}"
 
     private val logger = LoggerFactory.getLogger("MindcraftACP")
@@ -59,7 +60,7 @@ class AcpClient(
         } ?: key
     }
 
-    private val connection: AcpConnection by lazy {
+    private fun buildSpec(): AcpConnection.Spec {
         val commandLine = LlmProviders.resolveAcpCommand(config)
         check(commandLine.isNotBlank()) {
             "ACP provider '${config.provider}' has no command: set llm.acpCommand " +
@@ -70,16 +71,14 @@ class AcpClient(
             val keyVar = LlmProviders.find(config.provider)?.apiKeyEnvVar ?: ""
             if (agentKey != null && keyVar.isNotBlank() && keyVar !in this) put(keyVar, agentKey)
         }
-        AcpConnections.get(AcpConnection.Spec(
+        return AcpConnection.Spec(
             command = AcpConnections.tokenize(commandLine),
             env = env,
             autoApprove = config.acpAutoApprove,
             lane = lane,
             jail = if (config.acpFilePolicy == "jail") AcpJail(workspaceDir(), jailReadRoots) else null,
-        ))
+        )
     }
-
-    fun release() = AcpConnections.release(connection)
 
     private class Conversation(
         val sessionId: String,
@@ -90,9 +89,95 @@ class AcpClient(
         var lastReply: String?,
     )
 
-    // keyed by system prompt hash so loops sharing a lane keep their own sessions
-    private val conversations = LinkedHashMap<Int, Conversation>()
+    private val stateLock = Any()
+    private var acquiredConnection: AcpConnection? = null
+    private var activeTurns = 0
+    private val activeKeys = HashSet<Int>()
+    private var closed = false
+
+    // keyed by system prompt hash so loops sharing a lane keep their own sessions (access-order LRU)
+    private val conversations = LinkedHashMap<Int, Conversation>(8, 0.75f, true)
     private val conversationLocks = ConcurrentHashMap<Int, Mutex>()
+
+    fun release() = close()
+
+    override fun close() {
+        val (conn, toClose, toRelease) = synchronized(stateLock) {
+            closed = true
+            val current = acquiredConnection
+            val idle = mutableListOf<Conversation>()
+            val it = conversations.entries.iterator()
+            while (it.hasNext()) {
+                val (k, conv) = it.next()
+                if (k !in activeKeys) {
+                    idle.add(conv)
+                    it.remove()
+                }
+            }
+            val release = if (activeTurns == 0) {
+                acquiredConnection = null
+                current
+            } else null
+            Triple(current, idle, release)
+        }
+        try {
+            for (conv in toClose) {
+                conv.window?.let(McpToolBridge::closeWindow)
+                conn?.closeSessionAsync(conv.sessionId, conv.generation)
+            }
+        } finally {
+            if (toRelease != null) AcpConnections.release(toRelease)
+        }
+    }
+
+    private fun beginTurn(key: Int): AcpConnection {
+        synchronized(stateLock) {
+            activeTurns++
+            activeKeys.add(key)
+            acquiredConnection?.let { return it }
+        }
+        val conn = try {
+            AcpConnections.acquire(buildSpec())
+        } catch (e: Throwable) {
+            val toRelease = synchronized(stateLock) {
+                activeKeys.remove(key)
+                activeTurns--
+                if (closed && activeTurns == 0) acquiredConnection.also { acquiredConnection = null } else null
+            }
+            toRelease?.let(AcpConnections::release)
+            throw e
+        }
+        var duplicate: AcpConnection? = null
+        val chosen = synchronized(stateLock) {
+            val existing = acquiredConnection
+            if (existing != null) {
+                duplicate = conn
+                existing
+            } else {
+                acquiredConnection = conn
+                conn
+            }
+        }
+        duplicate?.let(AcpConnections::release)
+        return chosen
+    }
+
+    private fun endTurn(key: Int): Pair<List<Conversation>, AcpConnection?> = synchronized(stateLock) {
+        activeKeys.remove(key)
+        activeTurns--
+        val toClose = mutableListOf<Conversation>()
+        if (closed || !config.acpReuseSession) {
+            conversations.remove(key)?.let(toClose::add)
+        }
+        var toRelease: AcpConnection? = null
+        if (closed && activeTurns == 0) {
+            toClose.addAll(conversations.values)
+            conversations.clear()
+            toRelease = acquiredConnection
+            acquiredConnection = null
+        }
+        toClose to toRelease
+    }
 
     override suspend fun chatCompletion(
         messages: List<ChatMessage>,
@@ -108,10 +193,31 @@ class AcpClient(
         }
         val key = messages.firstOrNull()?.let(::fingerprint) ?: 0
         val lock = conversationLocks.computeIfAbsent(key) { Mutex() }
-        return lock.withLock { turn(key, messages, tools, onToken) }
+        return lock.withLock {
+            val conn = beginTurn(key)
+            try {
+                turn(conn, key, messages, tools, onToken)
+            } finally {
+                val (toClose, toRelease) = endTurn(key)
+                try {
+                    for (conv in toClose) {
+                        conv.window?.let(McpToolBridge::closeWindow)
+                        conn.closeSession(conv.sessionId, conv.generation)
+                    }
+                } finally {
+                    if (toRelease != null) AcpConnections.release(toRelease)
+                }
+            }
+        }
     }
 
-    private suspend fun turn(key: Int, messages: List<ChatMessage>, tools: List<ToolSchema>?, onToken: ((String) -> Unit)?): LlmResponse {
+    private suspend fun turn(
+        conn: AcpConnection,
+        key: Int,
+        messages: List<ChatMessage>,
+        tools: List<ToolSchema>?,
+        onToken: ((String) -> Unit)?,
+    ): LlmResponse {
         val toolNames = if (config.acpExposeTools && !tools.isNullOrEmpty()) tools.map { it.function.name }.toSet() else null
         val setupMs = config.timeoutSeconds.toLong() * 1000
         val started = System.currentTimeMillis()
@@ -123,18 +229,18 @@ class AcpClient(
         var sentCount = 0
 
         try {
-            connection.ensureStarted(setupMs)
+            conn.ensureStarted(setupMs)
             val images = messages.lastOrNull { !it.images.isNullOrEmpty() }?.images.orEmpty()
-            val sendImages = images.isNotEmpty() && connection.supportsImageInput()
+            val sendImages = images.isNotEmpty() && conn.supportsImageInput()
 
-            val (conv, delta) = withTimeout(setupMs) { session(key, messages, toolNames) }
+            val (conv, delta) = withTimeout(setupMs) { session(conn, key, messages, toolNames) }
             conversation = conv
             reused = delta != null
             sentCount = delta?.size ?: messages.size
             val text = if (delta != null) renderDelta(delta, conv.window != null, images.isNotEmpty() && !sendImages)
                 else renderTranscript(messages, mcpTools = conv.window != null, droppedImages = images.isNotEmpty() && !sendImages)
 
-            connection.addSessionListener(conv.sessionId) { update ->
+            conn.addSessionListener(conv.sessionId) { update ->
                 activity.touch()
                 collectUpdate(update, content, reasoning, activity, onToken)
             }
@@ -142,7 +248,7 @@ class AcpClient(
             val result = try {
                 coroutineScope {
                     val prompt = async {
-                        connection.request("session/prompt", buildJsonObject {
+                        conn.request("session/prompt", buildJsonObject {
                             put("sessionId", conv.sessionId)
                             putJsonArray("prompt") {
                                 add(buildJsonObject {
@@ -167,7 +273,7 @@ class AcpClient(
                         while (isActive) {
                             delay(WATCH_MS)
                             val now = System.currentTimeMillis()
-                                        val busy = activity.openTools.values.any { now - it.second < STALE_TOOL_MS } || conv.window?.busy == true
+                            val busy = activity.openTools.values.any { now - it.second < STALE_TOOL_MS } || conv.window?.busy == true
                             val last = maxOf(activity.last.get(), conv.window?.lastActivity ?: 0L)
                             stopped = when {
                                 capMs > 0 && now - started > capMs -> "the turn ran over ${config.acpMaxTurnSeconds}s"
@@ -190,13 +296,13 @@ class AcpClient(
                 if (stopped == null) throw e
                 null
             } finally {
-                connection.removeSessionListener(conv.sessionId)
+                conn.removeSessionListener(conv.sessionId)
                 conv.window?.let(McpToolBridge::pause)
             }
 
             if (result == null) {
-                cancelSession(conv.sessionId)
-                drop(key)
+                cancelSession(conn, conv.sessionId)
+                drop(conn, key)
                 val why = "ACP turn stopped: $stopped"
                 logger.warn("$tag: $why after ${elapsed(started)}, ${activity.calls} tool calls; set timeoutSeconds/acpMaxTurnSeconds to allow more")
                 emitTurn(started, activity, "stopped", reused, sentCount, null, why)
@@ -221,15 +327,15 @@ class AcpClient(
                 externalToolCalls = conv.window?.executed ?: 0,
             )
         } catch (e: CancellationException) {
-            conversation?.let { cancelSession(it.sessionId) }
-            drop(key)
+            conversation?.let { cancelSession(conn, it.sessionId) }
+            drop(conn, key)
             throw e
         } catch (e: AcpRequestException) {
-            drop(key)
+            drop(conn, key)
             logger.error("$tag: agent error ${e.code}: ${e.message}")
-            return LlmResponse.error("ACP agent: ${e.message}${authHint(e)}")
+            return LlmResponse.error("ACP agent: ${e.message}${authHint(conn, e)}")
         } catch (e: Exception) {
-            drop(key)
+            drop(conn, key)
             if (AcpConnections.shuttingDown) {
                 logger.debug("$tag: request ended by the shutdown: {}", e.message)
                 return LlmResponse.error("ACP agent stopped with the game")
@@ -239,10 +345,15 @@ class AcpClient(
         }
     }
 
-    private suspend fun session(key: Int, messages: List<ChatMessage>, toolNames: Set<String>?): Pair<Conversation, List<ChatMessage>?> {
+    private suspend fun session(
+        conn: AcpConnection,
+        key: Int,
+        messages: List<ChatMessage>,
+        toolNames: Set<String>?,
+    ): Pair<Conversation, List<ChatMessage>?> {
         val prints = messages.map(::fingerprint)
-        val kept = synchronized(conversations) { conversations[key] }
-        if (kept != null && config.acpReuseSession && kept.generation == connection.generation &&
+        val kept = synchronized(stateLock) { conversations[key] }
+        if (kept != null && config.acpReuseSession && kept.generation == conn.generation &&
             kept.tools == toolNames && (kept.window != null || toolNames == null || !McpToolBridge.isAttached)) {
             val same = prints.zip(kept.sent).takeWhile { (a, b) -> a == b }.size
             if (same >= kept.sent.size - 1 && same > 0 && prints.size > same) {
@@ -257,7 +368,7 @@ class AcpClient(
                 }
             }
         }
-        drop(key)
+        drop(conn, key)
         // only open an mcp window when the request actually passes tools (not social/rp/summary/research/probe turns)
         val window = if (toolNames != null) McpToolBridge.openWindow(toolNames, lane).also {
             if (it == null && !warnedAboutBridgeDown) {
@@ -265,8 +376,10 @@ class AcpClient(
                 logger.warn("$tag: acpExposeTools=true but the MCP bridge is not attached (api.enabled=false or agent not started); the agent gets no tools")
             }
         } else null
+        var sid: String? = null
+        val gen = conn.generation
         val conv = try {
-            val created = newSession(buildJsonObject {
+            val created = newSession(conn, buildJsonObject {
                 put("cwd", workspaceDir().toString())
                 putJsonArray("mcpServers") {
                     if (window != null) add(buildJsonObject {
@@ -283,25 +396,37 @@ class AcpClient(
                         }
                     })
                 }
-            })
-            val sid = created.str("sessionId") ?: error("agent returned no sessionId")
-            applySessionSettings(sid, created)
+            }, gen)
+            sid = created.str("sessionId") ?: error("agent returned no sessionId")
+            applySessionSettings(conn, sid, created)
             currentCoroutineContext().ensureActive()
-            Conversation(sid, prints, toolNames, window, connection.generation, null)
+            Conversation(sid, prints, toolNames, window, gen, null)
         } catch (e: Throwable) {
             window?.let(McpToolBridge::closeWindow)
+            sid?.let { conn.closeSession(it, gen) }
             throw e
         }
-        synchronized(conversations) {
-            conversations[key] = conv
-            while (conversations.size > MAX_CONVERSATIONS) conversations.remove(conversations.keys.first())?.window?.let(McpToolBridge::closeWindow)
+        val evicted = synchronized(stateLock) {
+            val replaced = conversations.put(key, conv)
+            val out = mutableListOf<Conversation>()
+            if (replaced != null) out.add(replaced)
+            while (conversations.size > MAX_CONVERSATIONS) {
+                val victim = conversations.keys.firstOrNull { it != key && it !in activeKeys } ?: break
+                conversations.remove(victim)?.let(out::add)
+            }
+            out
         }
-        if (!config.acpReuseSession) conv.sent = emptyList()
+        for (old in evicted) {
+            old.window?.let(McpToolBridge::closeWindow)
+            conn.closeSession(old.sessionId, old.generation)
+        }
         return conv to null
     }
 
-    private fun drop(key: Int) {
-        synchronized(conversations) { conversations.remove(key) }?.window?.let(McpToolBridge::closeWindow)
+    private suspend fun drop(conn: AcpConnection, key: Int) {
+        val removed = synchronized(stateLock) { conversations.remove(key) } ?: return
+        removed.window?.let(McpToolBridge::closeWindow)
+        conn.closeSession(removed.sessionId, removed.generation)
     }
 
     private fun fingerprint(m: ChatMessage): Int =
@@ -314,8 +439,8 @@ class AcpClient(
         fun touch() = last.set(System.currentTimeMillis())
     }
 
-    private fun cancelSession(sessionId: String) {
-        runCatching { connection.notify("session/cancel", buildJsonObject { put("sessionId", sessionId) }) }
+    private fun cancelSession(conn: AcpConnection, sessionId: String) {
+        runCatching { conn.notify("session/cancel", buildJsonObject { put("sessionId", sessionId) }) }
     }
 
     private fun collectUpdate(update: JsonObject, content: StringBuilder, reasoning: StringBuilder, activity: TurnActivity, onToken: ((String) -> Unit)?) {
@@ -393,31 +518,41 @@ class AcpClient(
         else -> "stop"
     }
 
-    private fun authHint(e: AcpRequestException): String {
-        if (authMethodIds().isEmpty() || !isAuthRequired(e)) return ""
-        return "; the agent needs a sign-in: set acpAuthMethod to one of ${authMethodIds().joinToString()}, " +
+    private fun authHint(conn: AcpConnection, e: AcpRequestException): String {
+        val ids = authMethodIds(conn)
+        if (ids.isEmpty() || !isAuthRequired(e)) return ""
+        return "; the agent needs a sign-in: set acpAuthMethod to one of ${ids.joinToString()}, " +
             "or sign in once with its own CLI (like `claude auth login`, `codex login`), or set apiKey"
     }
 
-    private fun authMethodIds(): List<String> =
-        (connection.agentInfo?.get("authMethods") as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.str("id") }
+    private fun authMethodIds(conn: AcpConnection): List<String> =
+        (conn.agentInfo?.get("authMethods") as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.str("id") }
 
     // acp auth_required is -32000, some agents only say it in the message
     private fun isAuthRequired(e: AcpRequestException) = e.code == -32000 || "auth" in (e.message ?: "").lowercase()
 
-    private suspend fun newSession(params: JsonObject): JsonObject = try {
-        connection.request("session/new", params).jsonObject
-    } catch (e: AcpRequestException) {
-        if (connection.authenticated || !isAuthRequired(e)) throw e
-        val ids = authMethodIds()
-        val method = config.acpAuthMethod.trim().ifEmpty { null }
-            ?: ids.firstOrNull { agentKey != null && Regex("api[-_]?key").containsMatchIn(it.lowercase()) }
-            ?: throw e
-        if (method !in ids) throw AcpRequestException(e.code, "acpAuthMethod '$method' is not one the agent offers (${ids.joinToString()})", e.data)
-        logger.info("$tag: signing in with '$method'")
-        connection.request("authenticate", buildJsonObject { put("methodId", method) })
-        connection.authenticated = true
-        connection.request("session/new", params).jsonObject
+    private suspend fun newSession(conn: AcpConnection, params: JsonObject, generation: Long): JsonObject {
+        val closeOrphan: (JsonElement) -> Unit = { res ->
+            val orphanSid = (res as? JsonObject)?.str("sessionId")
+            if (orphanSid != null) {
+                logger.debug("$tag: closing orphaned session $orphanSid from cancelled session/new")
+                conn.closeSessionAsync(orphanSid, generation)
+            }
+        }
+        return try {
+            conn.request("session/new", params, onAbandoned = closeOrphan).jsonObject
+        } catch (e: AcpRequestException) {
+            if (conn.authenticated || !isAuthRequired(e)) throw e
+            val ids = authMethodIds(conn)
+            val method = config.acpAuthMethod.trim().ifEmpty { null }
+                ?: ids.firstOrNull { agentKey != null && Regex("api[-_]?key").containsMatchIn(it.lowercase()) }
+                ?: throw e
+            if (method !in ids) throw AcpRequestException(e.code, "acpAuthMethod '$method' is not one the agent offers (${ids.joinToString()})", e.data)
+            logger.info("$tag: signing in with '$method'")
+            conn.request("authenticate", buildJsonObject { put("methodId", method) })
+            conn.authenticated = true
+            conn.request("session/new", params, onAbandoned = closeOrphan).jsonObject
+        }
     }
 
     private val warned = ConcurrentHashMap.newKeySet<String>()
@@ -426,7 +561,7 @@ class AcpClient(
         if (warned.add(key)) logger.warn("$tag: $message")
     }
 
-    private suspend fun applySessionSettings(sid: String, session: JsonObject) {
+    private suspend fun applySessionSettings(conn: AcpConnection, sid: String, session: JsonObject) {
         val model = config.model.trim()
         val effort = config.reasoningEffort?.trim().orEmpty()
         if (model.isEmpty() && effort.isEmpty()) return
@@ -449,7 +584,7 @@ class AcpClient(
             val value = pick.str("value")!!
             if (value != o.str("currentValue")) {
                 val answer = try {
-                    connection.request("session/set_config_option", buildJsonObject {
+                    conn.request("session/set_config_option", buildJsonObject {
                         put("sessionId", sid)
                         put("configId", o.str("id"))
                         put("value", value)
@@ -466,7 +601,7 @@ class AcpClient(
         }
 
         suspend fun setLegacy(id: String): Boolean = try {
-            connection.request("session/set_model", buildJsonObject {
+            conn.request("session/set_model", buildJsonObject {
                 put("sessionId", sid)
                 put("modelId", id)
             })

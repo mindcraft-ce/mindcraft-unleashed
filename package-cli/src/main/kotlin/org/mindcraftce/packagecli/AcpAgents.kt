@@ -530,14 +530,48 @@ object AcpAgents {
                 put("efforts", JsonArray(perModel.values.flatten().filter { it != "default" }.distinct().map(::JsonPrimitive)))
             }
         } finally {
+            val handle = proc.toHandle()
+            val all = LinkedHashSet<ProcessHandle>()
+            // snapshot descendants before closing stdin so children aren't lost if proc exits immediately on EOF
+            runCatching { handle.descendants().toList().reversed() }.getOrDefault(emptyList()).forEach { all.add(it) }
+            all.add(handle)
             runCatching { out.close() }
-            val descendants = runCatching { proc.toHandle().descendants().toList().reversed() }.getOrDefault(emptyList())
-            descendants.forEach { runCatching { it.destroy() } }
-            proc.destroy()
-            if (!proc.waitFor(3, TimeUnit.SECONDS)) {
-                descendants.forEach { runCatching { if (it.isAlive) it.destroyForcibly() } }
-                proc.destroyForcibly()
+            runCatching { handle.descendants().toList().reversed() }.getOrDefault(emptyList()).forEach { all.add(it) }
+            all.forEach { runCatching { it.destroy() } }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            for (h in all) {
+                if (!runCatching { h.isAlive }.getOrDefault(false)) continue
+                val left = deadline - System.nanoTime()
+                if (left <= 0) break
+                try {
+                    h.onExit().get(left, TimeUnit.NANOSECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                } catch (_: Exception) {
+                }
             }
+            if (proc.isAlive) {
+                runCatching { handle.descendants().toList().reversed() }.getOrDefault(emptyList()).forEach { all.add(it) }
+            }
+            val survivors = all.filter { runCatching { it.isAlive }.getOrDefault(false) }
+            if (survivors.isNotEmpty()) {
+                survivors.forEach { runCatching { it.destroyForcibly() } }
+                val forceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                for (h in survivors) {
+                    if (!runCatching { h.isAlive }.getOrDefault(false)) continue
+                    val left = forceDeadline - System.nanoTime()
+                    if (left <= 0) break
+                    try {
+                        h.onExit().get(left, TimeUnit.NANOSECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            runCatching { if (!proc.isAlive) proc.waitFor() }
             dir.toFile().deleteRecursively()
         }
     }

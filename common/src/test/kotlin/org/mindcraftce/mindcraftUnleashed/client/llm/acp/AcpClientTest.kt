@@ -1,9 +1,15 @@
 package org.mindcraftce.mindcraftUnleashed.client.llm.acp
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
@@ -20,15 +26,32 @@ class AcpClientTest {
     @TempDir
     lateinit var workDir: Path
 
-    private fun fakeAgentCommand(mode: String): String {
+    private fun fakeAgentCommand(mode: String, logFile: Path? = null): String {
         val java = Path.of(System.getProperty("java.home"), "bin", "java")
         val classpath = System.getProperty("java.class.path")
-        return "\"$java\" -cp \"$classpath\" org.mindcraftce.mindcraftUnleashed.client.llm.acp.FakeAcpAgent $mode"
+        val logArgs = logFile?.let { " --log \"$it\"" } ?: ""
+        return "\"$java\" -cp \"$classpath\" org.mindcraftce.mindcraftUnleashed.client.llm.acp.FakeAcpAgent $mode$logArgs"
     }
 
-    private fun config(mode: String, autoApprove: Boolean = false, timeoutSeconds: Int = 30) = LlmConfig(
+    private fun readEvents(logFile: Path): List<String> =
+        if (Files.exists(logFile)) Files.readAllLines(logFile).filter { it.isNotBlank() } else emptyList()
+
+    private suspend fun awaitEvent(logFile: Path, event: String, timeoutMs: Long = 10_000L): List<String> {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val events = readEvents(logFile)
+            if (event in events) return events
+            delay(25)
+        }
+        error("Timed out waiting for '$event'; saw: ${readEvents(logFile)}")
+    }
+
+    private fun isPidAlive(pid: Long): Boolean =
+        ProcessHandle.of(pid).map { it.isAlive }.orElse(false)
+
+    private fun config(mode: String, autoApprove: Boolean = false, timeoutSeconds: Int = 30, logFile: Path? = null) = LlmConfig(
         provider = "acp",
-        acpCommand = fakeAgentCommand(mode),
+        acpCommand = fakeAgentCommand(mode, logFile),
         timeoutSeconds = timeoutSeconds,
         acpAutoApprove = autoApprove,
     )
@@ -277,6 +300,313 @@ class AcpClientTest {
         }
         org.junit.jupiter.api.assertThrows<IllegalArgumentException> {
             AcpConnections.resolveCommand(listOf("agy_acp_server", "a\nb"), env, windows = true, pathSeparator = ";")
+        }
+    }
+
+    @Test
+    fun closesPreviousSessionWhenHistoryDivergesAndWhenReuseDisabled() = runBlocking {
+        val log = workDir.resolve("diverge.log")
+        val client = AcpClient(config("count", logFile = log), cwdOverride = workDir, lane = "diverge")
+        try {
+            val sys = ChatMessage("system", "rules MARKER_SYS")
+            val first = client.chatCompletion(listOf(sys, ChatMessage("user", "MARKER_ONE")))
+            assertTrue("open=1;closed=0;" in first.content!!, first.content)
+
+            val reused = client.chatCompletion(listOf(sys, ChatMessage("user", "MARKER_ONE"), ChatMessage("assistant", first.content), ChatMessage("user", "MARKER_TWO")))
+            assertTrue("sessions=1;" in reused.content!! && "open=1;closed=0;" in reused.content, reused.content)
+
+            // non-incremental history (task switch / brain reset) closes sess_fake_1 before creating sess_fake_2
+            val switched = client.chatCompletion(listOf(sys, ChatMessage("user", "MARKER_RESET"), ChatMessage("assistant", "ack"), ChatMessage("user", "MARKER_RESET_NEXT")))
+            assertTrue("sessions=2;" in switched.content!! && "open=1;closed=1;" in switched.content, switched.content)
+
+            val switchedAgain = client.chatCompletion(listOf(sys, ChatMessage("user", "MARKER_RESET_2")))
+            assertTrue("sessions=3;" in switchedAgain.content!! && "open=1;closed=2;" in switchedAgain.content, switchedAgain.content)
+        } finally {
+            client.close()
+        }
+        assertEquals(
+            listOf("new:sess_fake_1", "close:sess_fake_1", "new:sess_fake_2", "close:sess_fake_2", "new:sess_fake_3"),
+            readEvents(log).take(5),
+        )
+
+        // acpReuseSession=false closes the session immediately at the end of each turn
+        val oneOffLog = workDir.resolve("oneoff.log")
+        val oneOff = AcpClient(
+            config("count", logFile = oneOffLog).copy(acpReuseSession = false),
+            cwdOverride = workDir,
+            lane = "oneoff",
+        )
+        try {
+            val r = oneOff.chatCompletion(listOf(ChatMessage("user", "MARKER_SINGLE")))
+            assertFalse(r.isError, r.content)
+            val events = readEvents(oneOffLog)
+            assertEquals(listOf("new:sess_fake_1", "close:sess_fake_1"), events)
+        } finally {
+            oneOff.close()
+        }
+    }
+
+    @Test
+    fun evictingOldConversationsClosesTheirSessionsInLruOrder() = runBlocking {
+        val log = workDir.resolve("evict.log")
+        val client = AcpClient(config("count", logFile = log), cwdOverride = workDir, lane = "evict")
+        try {
+            val replies = (1..4).map { i ->
+                val r = client.chatCompletion(listOf(ChatMessage("system", "sys_$i"), ChatMessage("user", "MARKER_$i")))
+                val text = r.content!!
+                assertTrue("open=$i;closed=0;" in text, text)
+                text
+            }
+            // touch conversation 1 so conversation 2 becomes least recently used
+            val kept1 = client.chatCompletion(listOf(
+                ChatMessage("system", "sys_1"),
+                ChatMessage("user", "MARKER_1"),
+                ChatMessage("assistant", replies[0]),
+                ChatMessage("user", "MARKER_1B"),
+            ))
+            assertTrue("sessions=4;" in kept1.content!! && "open=4;closed=0;" in kept1.content, kept1.content)
+
+            // 5th distinct conversation evicts conversation 2 (sess_fake_2) and closes it
+            val fifth = client.chatCompletion(listOf(ChatMessage("system", "sys_5"), ChatMessage("user", "MARKER_5")))
+            assertTrue("sessions=5;" in fifth.content!! && "open=4;closed=1;" in fifth.content, fifth.content)
+            val events = readEvents(log)
+            assertTrue("close:sess_fake_2" in events, "expected sess_fake_2 to be evicted, got: $events")
+            assertFalse("close:sess_fake_1" in events, "recently used sess_fake_1 should stay open: $events")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun cancellingTurnDuringPendingSessionNewClosesOrphanedSession() = runBlocking {
+        val log = workDir.resolve("cancel-new.log")
+        val client = AcpClient(config("slow-new", logFile = log), cwdOverride = workDir, lane = "cancel-new")
+        try {
+            val job = launch(Dispatchers.IO) {
+                client.chatCompletion(listOf(ChatMessage("user", "MARKER_ABORT")))
+            }
+            awaitEvent(log, "new_start:sess_fake_1")
+            job.cancelAndJoin()
+
+            // the agent finishes creating sess_fake_1 after cancellation; AcpConnection must close it automatically
+            val events = awaitEvent(log, "close:sess_fake_1")
+            assertTrue("new:sess_fake_1" in events, "events: $events")
+
+            // subsequent turn works cleanly and only its own session is open
+            val next = client.chatCompletion(listOf(ChatMessage("user", "MARKER_OK")))
+            assertFalse(next.isError, next.content)
+            assertTrue("sessions=2;" in next.content!! && "open=1;closed=1;" in next.content, next.content)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun cancellingTurnDuringApplySessionSettingsClosesCreatedSession() = runBlocking {
+        val log = workDir.resolve("cancel-config.log")
+        val cfg = config("slow-config", logFile = log).copy(model = "sonnet")
+        val client = AcpClient(cfg, cwdOverride = workDir, lane = "cancel-config")
+        try {
+            val job = launch(Dispatchers.IO) {
+                client.chatCompletion(listOf(ChatMessage("user", "MARKER_ABORT")))
+            }
+            awaitEvent(log, "config_start:sess_fake_1")
+            job.cancelAndJoin()
+
+            val events = awaitEvent(log, "close:sess_fake_1")
+            assertTrue("new:sess_fake_1" in events, "events: $events")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun cancellingTurnDuringPromptCancelsAndClosesSession() = runBlocking {
+        val log = workDir.resolve("cancel-prompt.log")
+        val client = AcpClient(config("hang", logFile = log), cwdOverride = workDir, lane = "cancel-prompt")
+        try {
+            val job = launch(Dispatchers.IO) {
+                client.chatCompletion(listOf(ChatMessage("user", "MARKER_HANG")))
+            }
+            awaitEvent(log, "prompt_start:sess_fake_1")
+            job.cancelAndJoin()
+
+            val events = awaitEvent(log, "close:sess_fake_1")
+            assertTrue("cancel:sess_fake_1" in events, "events: $events")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun doesNotSendSessionCloseWhenAgentDoesNotAdvertiseCapability() = runBlocking {
+        val log = workDir.resolve("no-close.log")
+        val client = AcpClient(config("no-close", logFile = log), cwdOverride = workDir, lane = "no-close")
+        try {
+            val r1 = client.chatCompletion(listOf(ChatMessage("user", "MARKER_1")))
+            val r2 = client.chatCompletion(listOf(ChatMessage("user", "MARKER_2")))
+            assertFalse(r1.isError, r1.content)
+            assertFalse(r2.isError, r2.content)
+        } finally {
+            client.close()
+        }
+        val events = readEvents(log)
+        assertEquals(listOf("new:sess_fake_1", "new:sess_fake_2"), events)
+    }
+
+    @Test
+    fun closingOneClientOnSharedConnectionClosesItsSessionsWithoutKillingSibling() = runBlocking {
+        val log = workDir.resolve("shared.log")
+        val cfg = config("count", logFile = log)
+        val c1 = AcpClient(cfg, cwdOverride = workDir, lane = "shared-ref")
+        val c2 = AcpClient(cfg, cwdOverride = workDir, lane = "shared-ref")
+        val pid: Long
+        try {
+            val r1 = c1.chatCompletion(listOf(ChatMessage("system", "s1"), ChatMessage("user", "MARKER_1")))
+            val r2 = c2.chatCompletion(listOf(ChatMessage("system", "s2"), ChatMessage("user", "MARKER_2")))
+            val pid1 = r1.content!!.substringAfter("pid=").substringBefore(";").toLong()
+            val pid2 = r2.content!!.substringAfter("pid=").substringBefore(";").toLong()
+            assertEquals(pid1, pid2)
+            assertTrue("open=2;closed=0;" in r2.content, r2.content)
+            pid = pid1
+
+            // closing c1 closes sess_fake_1 via session/close but keeps the shared subprocess alive for c2
+            c1.close()
+            awaitEvent(log, "close:sess_fake_1")
+            assertTrue(isPidAlive(pid), "shared subprocess should still be alive while c2 holds a ref")
+
+            val r2Next = c2.chatCompletion(listOf(
+                ChatMessage("system", "s2"),
+                ChatMessage("user", "MARKER_2"),
+                ChatMessage("assistant", r2.content),
+                ChatMessage("user", "MARKER_2B"),
+            ))
+            assertTrue("sessions=2;" in r2Next.content!! && "open=1;closed=1;" in r2Next.content, r2Next.content)
+        } finally {
+            c1.close()
+            c2.close()
+        }
+        assertFalse(isPidAlive(pid), "subprocess should exit once the last client closes")
+    }
+
+    @Test
+    fun closingClientWhileTurnIsInFlightDefersCleanupUntilTurnCompletes() = runBlocking {
+        val log = workDir.resolve("inflight.log")
+        val client = AcpClient(config("slow-new", logFile = log), cwdOverride = workDir, lane = "inflight")
+        var responsePid = -1L
+        val job = launch(Dispatchers.IO) {
+            val r = client.chatCompletion(listOf(ChatMessage("user", "MARKER_INFLIGHT")))
+            assertFalse(r.isError, r.content)
+            responsePid = r.content!!.substringAfter("pid=").substringBefore(";").toLong()
+        }
+        awaitEvent(log, "new_start:sess_fake_1")
+        // close while turn is running: turn must still succeed, then session & process are cleaned up
+        client.close()
+        job.join()
+        assertTrue(responsePid > 0, "turn should have completed cleanly")
+        val events = awaitEvent(log, "close:sess_fake_1")
+        assertTrue("new:sess_fake_1" in events, "events: $events")
+        assertFalse(isPidAlive(responsePid), "subprocess should be terminated after in-flight turn completes")
+    }
+
+    @Test
+    fun connectionCloseWaitsAndForciblyKillsStubbornParentAndGrandchild() = runBlocking {
+        assumeFalse(System.getProperty("os.name", "").lowercase().contains("win"), "POSIX SIGTERM trap test")
+        val pidFile = workDir.resolve("stubborn-pids.txt")
+        // parent and grandchild both trap SIGTERM; parent answers initialize then blocks on stdin
+        val script = workDir.resolve("stubborn-agent.sh")
+        Files.writeString(
+            script,
+            """
+            #!/bin/sh
+            trap '' TERM
+            sh -c 'trap "" TERM; exec sleep 60' &
+            child=${'$'}!
+            printf '%s %s\n' "${'$'}${'$'}" "${'$'}child" > "$pidFile"
+            while IFS= read -r line; do
+                case "${'$'}line" in
+                    *'"method":"initialize"'*)
+                        printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"stubborn","version":"1"}}}\n'
+                        ;;
+                esac
+            done
+            sleep 60
+            """.trimIndent() + "\n",
+        )
+        script.toFile().setExecutable(true)
+
+        val conn = AcpConnections.acquire(AcpConnection.Spec(
+            command = listOf("/bin/sh", script.toString()),
+            env = emptyMap(),
+            autoApprove = false,
+            lane = "stubborn-test",
+        ))
+        try {
+            conn.ensureStarted(5_000)
+            val deadline = System.currentTimeMillis() + 5_000
+            while ((!Files.exists(pidFile) || Files.readString(pidFile).isBlank()) && System.currentTimeMillis() < deadline) {
+                delay(25)
+            }
+            val pids = Files.readString(pidFile).trim().split(Regex("\\s+")).map { it.toLong() }
+            assertEquals(2, pids.size, "expected parent and child pids, got: $pids")
+            val (parentPid, childPid) = pids
+            assertTrue(isPidAlive(parentPid), "parent should be alive before close")
+            assertTrue(isPidAlive(childPid), "grandchild should be alive before close")
+
+            conn.close(graceMs = 300, forceWaitMs = 3_000)
+
+            assertFalse(isPidAlive(parentPid), "stubborn parent $parentPid should have been force-killed")
+            assertFalse(isPidAlive(childPid), "stubborn grandchild $childPid should have been force-killed")
+        } finally {
+            AcpConnections.release(conn)
+        }
+    }
+
+    @Test
+    fun connectionCloseForciblyKillsStubbornGrandchildEvenWhenParentExitsFast() = runBlocking {
+        assumeFalse(System.getProperty("os.name", "").lowercase().contains("win"), "POSIX SIGTERM trap test")
+        val pidFile = workDir.resolve("fast-parent-pids.txt")
+        // parent exits immediately on SIGTERM, but grandchild ignores SIGTERM
+        val script = workDir.resolve("fast-parent-agent.sh")
+        Files.writeString(
+            script,
+            """
+            #!/bin/sh
+            sh -c 'trap "" TERM; exec sleep 60' &
+            child=${'$'}!
+            printf '%s %s\n' "${'$'}${'$'}" "${'$'}child" > "$pidFile"
+            while IFS= read -r line; do
+                case "${'$'}line" in
+                    *'"method":"initialize"'*)
+                        printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false},"agentInfo":{"name":"fast-parent","version":"1"}}}\n'
+                        ;;
+                esac
+            done
+            """.trimIndent() + "\n",
+        )
+        script.toFile().setExecutable(true)
+
+        val conn = AcpConnections.acquire(AcpConnection.Spec(
+            command = listOf("/bin/sh", script.toString()),
+            env = emptyMap(),
+            autoApprove = false,
+            lane = "fast-parent-test",
+        ))
+        try {
+            conn.ensureStarted(5_000)
+            val deadline = System.currentTimeMillis() + 5_000
+            while ((!Files.exists(pidFile) || Files.readString(pidFile).isBlank()) && System.currentTimeMillis() < deadline) {
+                delay(25)
+            }
+            val (parentPid, childPid) = Files.readString(pidFile).trim().split(Regex("\\s+")).map { it.toLong() }
+            assertTrue(isPidAlive(childPid), "grandchild should be alive before close")
+
+            conn.close(graceMs = 300, forceWaitMs = 3_000)
+
+            assertFalse(isPidAlive(parentPid), "parent $parentPid should be dead")
+            assertFalse(isPidAlive(childPid), "stubborn grandchild $childPid should have been force-killed even after parent exited")
+        } finally {
+            AcpConnections.release(conn)
         }
     }
 }

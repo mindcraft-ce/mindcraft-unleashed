@@ -444,36 +444,44 @@ class Agent(
         if (!next.effectiveReflector && prev.effectiveReflector) reflector.reset()
     }
 
-    fun updateSettings(body: JsonObject): SettingsUpdate.Result = synchronized(settingsLock) {
-        val update = SettingsUpdate.apply(config, configRefs, body)
-        if (update.changed.isEmpty()) return update
-        val next = update.config
-        val voiceWas = config.voice
-        val behaviorWas = config.behavior
-        config.llm = next.llm
-        config.taskLlm = next.taskLlm
-        config.rpLlm = next.rpLlm
-        config.modelSelection = next.modelSelection
-        config.brainModelSelection = next.brainModelSelection
-        config.rpModelSelection = next.rpModelSelection
-        config.decisions = next.decisions
-        config.voice = next.voice
-        config.behavior = next.behavior
-        configRefs = update.refs
-        syncBehaviorSubsystems(behaviorWas, next.behavior)
-        if (update.changed.any { it in LLM_SETTING_KEYS }) {
-            llms = roster.build(llms)
+    fun updateSettings(body: JsonObject): SettingsUpdate.Result {
+        var retired: Pair<LlmRoster.Llms, LlmRoster.Llms>? = null
+        val update = synchronized(settingsLock) {
+            val update = SettingsUpdate.apply(config, configRefs, body)
+            if (update.changed.isEmpty()) return update
+            val next = update.config
+            val voiceWas = config.voice
+            val behaviorWas = config.behavior
+            config.llm = next.llm
+            config.taskLlm = next.taskLlm
+            config.rpLlm = next.rpLlm
+            config.modelSelection = next.modelSelection
+            config.brainModelSelection = next.brainModelSelection
+            config.rpModelSelection = next.rpModelSelection
+            config.decisions = next.decisions
+            config.voice = next.voice
+            config.behavior = next.behavior
+            configRefs = update.refs
+            syncBehaviorSubsystems(behaviorWas, next.behavior)
+            if (update.changed.any { it in LLM_SETTING_KEYS }) {
+                val prev = llms
+                val rebuilt = roster.build(prev)
+                llms = rebuilt
+                retired = prev to rebuilt
+            }
+            training.settingsChanged()
+            if ("decisions" in update.changed) decisionService = buildDecisions()
+            if ("voice" in update.changed) {
+                if (config.voice.enabled) ToolRegistry.register(SpeakTool) else ToolRegistry.unregister("speak")
+                voice.reconfigure(voiceWas)
+            }
+            logger.info("Settings changed ({}): brain {}/{}, task {}, rp {}/{}", update.changed.joinToString(),
+                llmConfig.provider, llmConfig.model, taskModelLabelFor(currentDirective), rpLlmConfig.provider, rpLlmConfig.model)
+            saveConfig()
+            update
         }
-        training.settingsChanged()
-        if ("decisions" in update.changed) decisionService = buildDecisions()
-        if ("voice" in update.changed) {
-            if (config.voice.enabled) ToolRegistry.register(SpeakTool) else ToolRegistry.unregister("speak")
-            voice.reconfigure(voiceWas)
-        }
-        logger.info("Settings changed ({}): brain {}/{}, task {}, rp {}/{}", update.changed.joinToString(),
-            llmConfig.provider, llmConfig.model, taskModelLabelFor(currentDirective), rpLlmConfig.provider, rpLlmConfig.model)
-        saveConfig()
-        update
+        retired?.let { (prev, next) -> prev.closeRetired(keeping = next) }
+        return update
     }
 
     override fun taskLlmConfigFor(directive: TaskDirective?): LlmConfig = modelRouter.configFor(directive)
@@ -1502,6 +1510,7 @@ class Agent(
         sessionLogger.close()
         chatQueue.close()
         scope.cancel()
+        synchronized(settingsLock) { llms }.closeAll()
         logger.info("Agent '${profile.name}' shut down")
     }
 

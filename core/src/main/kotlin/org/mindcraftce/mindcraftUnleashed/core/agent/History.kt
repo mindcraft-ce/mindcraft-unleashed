@@ -187,27 +187,38 @@ class History(
             appendLine("New messages:")
             append(old.joinToString("\n") { "${it.role}: ${it.content ?: "[tool call]"}" })
         }
-        try {
+        val folded = try {
             val response = summarizer().chatCompletion(
                 listOf(ChatMessage("user", prompt)),
                 maxTokens = 500
             )
-            if (response.finishReason == BudgetedLlmClient.PAUSED) return
-            events.emit("llm_summary", (response.usage ?: Usage()).eventFields())
-            if (response.isError) return
-            val folded = response.content?.trim()?.takeIf { it.isNotBlank() } ?: return
-            synchronized(lock) {
-                if (generation != startGeneration) return
-                summary = folded
-                repeat(minOf(cutoff, messages.size)) { messages.removeFirst() }
-                // some providers reject a leading tool result without its call
-                while (messages.isNotEmpty() && messages.first().role == "tool") messages.removeFirst()
-                trimOldToolResults()
+            if (response.finishReason == BudgetedLlmClient.PAUSED) {
+                null
+            } else {
+                events.emit("llm_summary", (response.usage ?: Usage()).eventFields())
+                if (response.isError) {
+                    val detail = response.content?.lineSequence()?.firstOrNull()?.take(200) ?: "unknown error"
+                    logger.warn("History summarization failed ({}); trimming old messages without updating summary", detail)
+                    null
+                } else {
+                    response.content?.trim()?.takeIf { it.isNotBlank() }.also {
+                        if (it == null) logger.warn("History summarization returned an empty reply; trimming old messages without updating summary")
+                    }
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            logger.warn("History summarization failed: {}", e.message)
+            logger.warn("History summarization failed: {}; trimming old messages without updating summary", e.message)
+            null
+        }
+        synchronized(lock) {
+            if (generation != startGeneration) return
+            if (folded != null) summary = folded
+            repeat(minOf(cutoff, messages.size)) { messages.removeFirst() }
+            // some providers reject a leading tool result without its call
+            while (messages.isNotEmpty() && messages.first().role == "tool") messages.removeFirst()
+            trimOldToolResults()
         }
     }
 }

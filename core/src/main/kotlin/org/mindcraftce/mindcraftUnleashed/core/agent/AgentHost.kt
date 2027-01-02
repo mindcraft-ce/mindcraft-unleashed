@@ -4,4 +4,5 @@ import org.mindcraftce.mindcraftUnleashed.core.api.AgentEvents
 
 interface AgentHost {
     val events: AgentEvents
+    val isConnected: Boolean get() = true
 }

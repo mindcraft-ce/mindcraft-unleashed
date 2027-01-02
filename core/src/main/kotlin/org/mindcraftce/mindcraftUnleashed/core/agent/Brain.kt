@@ -162,7 +162,7 @@ class Brain<T : ToolSpec>(
     }
 
     internal fun onTaskTurnEnd(endReason: String?, commandsRun: String?, progress: Boolean = false) {
-        if (endReason == "reset" || endReason == "stopped" || (commandsRun == "0" && endReason !in HANDOFFS)) return
+        if (endReason == "reset" || endReason == "stopped" || endReason == "disconnected" || (commandsRun == "0" && endReason !in HANDOFFS)) return
         if (endReason == "done") pendingDoneAt = clock()
         wake(if (endReason == "budget" && progress) TURN_BUDGET else "task_turn_end")
     }
@@ -247,6 +247,10 @@ class Brain<T : ToolSpec>(
     }
 
     fun tick() {
+        if (!agent.isConnected) {
+            checkInTicks = 0
+            return
+        }
         val interval = agent.behavior.brainCheckInSeconds
         if (interval <= 0) return
         val liveWork = agent.isProcessing || agent.actionBusy ||
@@ -287,6 +291,10 @@ class Brain<T : ToolSpec>(
                 logger.debug("LLM budget used up; dropping wake (reason=$reason)")
                 return
             }
+            if (!agent.isConnected) {
+                logger.debug("Not connected to a world; dropping wake (reason=$reason)")
+                return
+            }
             val urgent = reason == "player" || reason == "event"
             val droppable = reason == "idle" || reason == "checkin" || reason == "task_turn_end" || reason == TURN_BUDGET || reason == "drive"
             if (droppable && enqueuedAt < maxOf(lastRunAt, agent.lastDirectiveAt)) {
@@ -308,7 +316,7 @@ class Brain<T : ToolSpec>(
             if (reason == "event" && enqueuedAt < lastDecidedAt) return
             if (reason == "event") {
                 awaitEventsQuiet()
-                if (generation.get() != wakeGen || enqueuedAt < resetAt) return
+                if (generation.get() != wakeGen || enqueuedAt < resetAt || !agent.isConnected) return
             }
             if (reason != "player" && reason != "task_error") {
                 val held = doneCoalesceLeftMs(reason, enqueuedAt)
@@ -320,19 +328,19 @@ class Brain<T : ToolSpec>(
                     val start = clock()
                     val deadline = start + held
                     while (clock() < deadline) {
-                        if (generation.get() != wakeGen || enqueuedAt < resetAt) return
+                        if (generation.get() != wakeGen || enqueuedAt < resetAt || !agent.isConnected) return
                         if (lastPlayerAt > start) break
                         delay(minOf(deadline - clock(), 200L))
                     }
-                    if (generation.get() != wakeGen || enqueuedAt < resetAt) return
+                    if (generation.get() != wakeGen || enqueuedAt < resetAt || !agent.isConnected) return
                 }
             }
             if ((reason == "checkin" || reason == TURN_BUDGET) && passesGate(reason, wakeGen)) return
-            if (generation.get() != wakeGen || enqueuedAt < resetAt) return
+            if (generation.get() != wakeGen || enqueuedAt < resetAt || !agent.isConnected) return
             val turnReason = if (reason == TURN_BUDGET) "task_turn_end" else reason
             val since = clock() - lastRunAt
             if (!urgent && since < minIntervalMs) delay(minIntervalMs - since)
-            if (generation.get() != wakeGen || enqueuedAt < resetAt) return
+            if (generation.get() != wakeGen || enqueuedAt < resetAt || !agent.isConnected) return
             if (reason == "drive") {
                 if (driveBlocked()) return
                 val thought = pendingDriveThought.getAndSet(null) ?: return
@@ -397,7 +405,7 @@ class Brain<T : ToolSpec>(
     }
 
     private suspend fun runDecisionTurn(reason: String) {
-        if (!agent.behavior.brainEnabled) return
+        if (!agent.behavior.brainEnabled || !agent.isConnected) return
         val turnGeneration = generation.get()
         val turnStartedAt = clock()
         val startedInRecovery = agent.recoveryInFlight
@@ -434,9 +442,13 @@ class Brain<T : ToolSpec>(
             }
             iters++
             agent.prepareBrainTurn()
+            if (generation.get() != turnGeneration || !agent.isConnected) {
+                discarded = true
+                break
+            }
             val systemPrompt = agent.brainSystemPrompt()
             val frame = agent.drainBrainVisionFrame() ?: agent.brainVisionFrame()
-            if (generation.get() != turnGeneration) {
+            if (generation.get() != turnGeneration || !agent.isConnected) {
                 discarded = true
                 break
             }
@@ -489,7 +501,10 @@ class Brain<T : ToolSpec>(
             }
             var response = ask(activeLlm, useNativeTools)
             // a turn whose external tools already ran must not be replayed on another model
-            if (response.isError && response.finishReason != BudgetedLlmClient.PAUSED && activeDemand != ModelDemand.FULL && external.isEmpty()) {
+            if (response.isError && response.finishReason != BudgetedLlmClient.PAUSED &&
+                activeDemand != ModelDemand.FULL && external.isEmpty() &&
+                generation.get() == turnGeneration && agent.isConnected
+            ) {
                 val excluded = setOfNotNull(activeModelId)
                 val escalatedId = agent.brainModelIdFor(ModelDemand.FULL, hasVisionFrame = hasFrame, excludeModelIds = excluded)
                 if (escalatedId != null && escalatedId != activeModelId) {
@@ -518,7 +533,7 @@ class Brain<T : ToolSpec>(
 
             llmCalls++
             response.usage?.let { usages += it }
-            if (generation.get() != turnGeneration) {
+            if (generation.get() != turnGeneration || !agent.isConnected) {
                 discarded = true
                 break
             }
@@ -601,7 +616,7 @@ class Brain<T : ToolSpec>(
             trackCheckInBackoff(reason, executed)
             if (answered) lastDecidedAt = turnStartedAt
         }
-        compactHistory()
+        if (!(discarded && !agent.isConnected)) compactHistory()
         agent.events.emit("brain_turn_end", mapOf(
             "reason" to reason,
             "demand" to lastDemand.name.lowercase(),
@@ -785,7 +800,7 @@ class Brain<T : ToolSpec>(
     }
 
     private suspend fun fallback(reason: String) {
-        if (reason == "player" && !agent.isProcessing) {
+        if (reason == "player" && !agent.isProcessing && agent.isConnected) {
             lastPlayerMessage?.let { agent.submitBrainDirective(TaskDirective(objective = it)) }
             lastPlayerMessage = null
         }
@@ -909,7 +924,7 @@ class Brain<T : ToolSpec>(
     }
 
     private suspend fun summarizeEvicted(evicted: List<ChatMessage>, priorSummary: String?): String? {
-        if (agent.llmPaused) return null
+        if (agent.llmPaused || !agent.isConnected) return null
         val prompt = buildString {
             appendLine("Summarize this conversation in under 250 words: player requests, decisions, plans,")
             appendLine("blockers and outcomes. Merge the previous summary in; output only the summary.")

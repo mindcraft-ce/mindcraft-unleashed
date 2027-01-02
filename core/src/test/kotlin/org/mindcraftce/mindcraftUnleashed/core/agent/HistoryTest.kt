@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.mindcraftce.mindcraftUnleashed.core.llm.BudgetedLlmClient
 import org.mindcraftce.mindcraftUnleashed.core.llm.LlmClient
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.ChatMessage
 import org.mindcraftce.mindcraftUnleashed.core.llm.model.FunctionCall
@@ -142,5 +143,104 @@ class HistoryTest {
         h.addAssistantReply("plan", listOf(call("a"), call("b")))
         h.addToolResult("mine", "ok1", "a")
         assertTrue(h.getMessages().isEmpty())
+    }
+
+    @Test
+    fun failedOrEmptySummaryStillTrimsAndStopsRetryingEveryStep() {
+        var calls = 0
+        var mode = "error"
+        val summarizer = object : LlmClient {
+            override val providerName = "flaky-summary"
+            override suspend fun chatCompletion(
+                messages: List<ChatMessage>, tools: List<ToolSchema>?, temperature: Double?,
+                maxTokens: Int?, onToken: ((String) -> Unit)?
+            ): LlmResponse {
+                calls++
+                return when (mode) {
+                    "error" -> LlmResponse.error("HTTP 503")
+                    "empty" -> LlmResponse("   ", null, "stop", null)
+                    "throw" -> throw RuntimeException("connection reset")
+                    "paused" -> LlmResponse(null, null, BudgetedLlmClient.PAUSED, null)
+                    else -> LlmResponse("recovered summary", null, "stop", null)
+                }
+            }
+        }
+        val events = AgentEvents()
+        val summaryEvents = mutableListOf<String>()
+        events.subscribe { if (it.type == "llm_summary") summaryEvents += it.type }
+
+        val h = History({ 2 }, events) { summarizer }
+        h.restoreSummary("prior summary")
+
+        // Error response trims old messages, keeps prior summary, and avoids retrying on next step
+        repeat(5) { h.addUserMessage("SYSTEM", "err-$it") }
+        runBlocking { h.foldIfNeeded() }
+        assertEquals(1, calls)
+        assertEquals("prior summary", h.getSummary())
+        assertEquals(listOf("Previous conversation summary: prior summary", "[SYSTEM]: err-3", "[SYSTEM]: err-4"),
+            h.getMessages().map { it.content })
+
+        h.addUserMessage("SYSTEM", "err-5")
+        runBlocking { h.foldIfNeeded() }
+        assertEquals(1, calls, "Should not retry summary on every step after trimming")
+
+        // Empty reply trims too
+        mode = "empty"
+        h.addUserMessage("SYSTEM", "empty-1")
+        h.addUserMessage("SYSTEM", "empty-2")
+        runBlocking { h.foldIfNeeded() }
+        assertEquals(2, calls)
+        assertEquals("prior summary", h.getSummary())
+        assertEquals(listOf("Previous conversation summary: prior summary", "[SYSTEM]: empty-1", "[SYSTEM]: empty-2"),
+            h.getMessages().map { it.content })
+
+        // Thrown exception trims too
+        mode = "throw"
+        repeat(3) { h.addUserMessage("SYSTEM", "throw-$it") }
+        runBlocking { h.foldIfNeeded() }
+        assertEquals(3, calls)
+        assertEquals("prior summary", h.getSummary())
+        assertEquals(listOf("Previous conversation summary: prior summary", "[SYSTEM]: throw-1", "[SYSTEM]: throw-2"),
+            h.getMessages().map { it.content })
+
+        // Budget pause trims without emitting llm_summary
+        val eventsBeforePause = summaryEvents.size
+        mode = "paused"
+        repeat(3) { h.addUserMessage("SYSTEM", "paused-$it") }
+        runBlocking { h.foldIfNeeded() }
+        assertEquals(4, calls)
+        assertEquals(eventsBeforePause, summaryEvents.size)
+        assertEquals("prior summary", h.getSummary())
+        assertEquals(listOf("Previous conversation summary: prior summary", "[SYSTEM]: paused-1", "[SYSTEM]: paused-2"),
+            h.getMessages().map { it.content })
+
+        // Later successful summary updates normally
+        mode = "ok"
+        repeat(3) { h.addUserMessage("SYSTEM", "ok-$it") }
+        runBlocking { h.foldIfNeeded() }
+        assertEquals(5, calls)
+        assertEquals("recovered summary", h.getSummary())
+        assertEquals(listOf("Previous conversation summary: recovered summary", "[SYSTEM]: ok-1", "[SYSTEM]: ok-2"),
+            h.getMessages().map { it.content })
+    }
+
+    @Test
+    fun clearDuringFailedSummaryDoesNotTrimNewMessages() {
+        lateinit var h: History
+        val summarizer = object : LlmClient {
+            override val providerName = "clearing-summary"
+            override suspend fun chatCompletion(
+                messages: List<ChatMessage>, tools: List<ToolSchema>?, temperature: Double?,
+                maxTokens: Int?, onToken: ((String) -> Unit)?
+            ): LlmResponse {
+                h.clear()
+                h.addUserMessage("Steve", "fresh task")
+                return LlmResponse.error("HTTP 500")
+            }
+        }
+        h = History({ 2 }, AgentEvents()) { summarizer }
+        repeat(5) { h.addUserMessage("SYSTEM", "old-$it") }
+        runBlocking { h.foldIfNeeded() }
+        assertEquals(listOf("[Steve]: fresh task"), h.getMessages().map { it.content })
     }
 }

@@ -3,7 +3,7 @@
   "minVersion": "0.8",
   "package": "org.mindcraftce.mindcraftUnleashed.voice.svc.mixin",
   "plugin": "org.mindcraftce.mindcraftUnleashed.voice.svc.mixin.AdapterMixinPlugin",
-  "compatibilityLevel": "JAVA_21",
+  "compatibilityLevel": "JAVA_25",
   "client": ["SoundManagerMixin", "SpeakerManagerMixin", "MicrophoneManagerMixin", "MicrophoneProcessorMixin", "OnboardingManagerMixin"],
   "injectors": { "defaultRequire": 1 }
 }

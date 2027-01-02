@@ -21,7 +21,7 @@ import java.util.function.Predicate;
 final class FakeOutputDevice implements AlContextOutputDevice {
     private final AudioFormat format = new AudioFormat(48000f, 16, 1, true, false);
     private final List<AudioFilter> filters = new ArrayList<>();
-    private boolean open = true;
+    private volatile boolean open = true;
 
     @Override
     public AlSource createSource(boolean stereo, DeviceSourceParams params) {

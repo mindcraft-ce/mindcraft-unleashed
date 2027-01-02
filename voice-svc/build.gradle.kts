@@ -21,7 +21,12 @@ dependencies {
 }
 
 tasks.processResources {
-    val props = mapOf("version" to project.version)
+    val props = mapOf(
+        "version" to project.version,
+        "loader_version" to project.property("loader_version"),
+        "mc_min" to project.property("mc_min"),
+        "mc_max" to project.property("mc_max"),
+    )
     inputs.properties(props)
     filesMatching("fabric.mod.json") { expand(props) }
 }

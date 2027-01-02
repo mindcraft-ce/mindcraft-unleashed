@@ -18,8 +18,8 @@ final class VirtualInputDevice implements InputDevice {
     private final ConcurrentLinkedQueue<short[]> frames = new ConcurrentLinkedQueue<>();
     private final Runnable onDrained;
     private volatile boolean ending;
-    private boolean open = true;
-    private boolean started;
+    private volatile boolean open = true;
+    private volatile boolean started;
     private long startNanos;
     private long samplesRead;
 
@@ -32,14 +32,24 @@ final class VirtualInputDevice implements InputDevice {
 
     void end() { ending = true; }
 
-    void clear() { frames.clear(); }
+    void clear() {
+        frames.clear();
+        ending = false;
+    }
+
+    void reopen() {
+        frames.clear();
+        ending = false;
+        started = false;
+        open = true;
+    }
 
     @Override
     public void start() {
         if (started) return;
-        started = true;
         startNanos = System.nanoTime();
         samplesRead = 0;
+        started = true;
     }
 
     @Override public void stop() { started = false; }
@@ -55,14 +65,17 @@ final class VirtualInputDevice implements InputDevice {
     // plasmo's capture loop relies on read() blocking for pacing, release ptt once drained after end()
     @Override
     public short[] read(int n) {
+        if (!open || !started) return null;
         long wait = startNanos + (samplesRead + n) * 1_000_000L / 48 - System.nanoTime();
         if (wait > 0) {
             try {
                 Thread.sleep(wait / 1_000_000L, (int) (wait % 1_000_000L));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                return null;
             }
         }
+        if (!open || !started) return null;
         samplesRead += n;
         short[] out = new short[n];
         short[] frame = frames.poll();

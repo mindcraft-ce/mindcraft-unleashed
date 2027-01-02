@@ -13,6 +13,6 @@
   "environment": "client",
   "entrypoints": { "voicechat": ["org.mindcraftce.mindcraftUnleashed.voice.svc.SvcPlugin"] },
   "mixins": ["mindcraft-unleashed-voice-svc.mixins.json"],
-  "depends": { "mindcraft-unleashed": "*", "fabricloader": ">=0.19" },
+  "depends": { "mindcraft-unleashed": "*", "fabricloader": ">=${loader_version}", "minecraft": ">=${mc_min} <=${mc_max}" },
   "suggests": { "voicechat": "*" }
 }

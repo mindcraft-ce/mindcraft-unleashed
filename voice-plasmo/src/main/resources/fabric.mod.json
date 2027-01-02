@@ -12,6 +12,6 @@
   "license": "MIT",
   "environment": "client",
   "entrypoints": { "client": ["org.mindcraftce.mindcraftUnleashed.voice.plasmo.PlasmoEntry"] },
-  "depends": { "mindcraft-unleashed": "*", "fabricloader": ">=0.19" },
+  "depends": { "mindcraft-unleashed": "*", "fabricloader": ">=${loader_version}", "minecraft": ">=${mc_min} <=${mc_max}" },
   "suggests": { "plasmovoice": "*" }
 }

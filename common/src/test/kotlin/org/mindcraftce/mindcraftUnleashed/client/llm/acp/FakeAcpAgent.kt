@@ -13,15 +13,24 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 // fake stdio json-rpc acp agent spawned by AcpClientTest and AcpMcpToolsTest
 object FakeAcpAgent {
     private val out = System.out.bufferedWriter()
+    private val outLock = Any()
 
     private fun send(obj: JsonObject) {
-        out.write(obj.toString())
-        out.write("\n")
-        out.flush()
+        synchronized(outLock) {
+            out.write(obj.toString())
+            out.write("\n")
+            out.flush()
+        }
     }
 
     private fun result(id: JsonElement, result: JsonObject) = send(buildJsonObject {
@@ -101,14 +110,24 @@ object FakeAcpAgent {
     @JvmStatic
     fun main(args: Array<String>) {
         val mode = args.firstOrNull() ?: "happy"
+        val logFile: Path? = args.indexOf("--log").takeIf { it >= 0 && it + 1 < args.size }?.let { Path.of(args[it + 1]) }
+        val logLock = Any()
+        fun logEvent(event: String) {
+            logFile ?: return
+            synchronized(logLock) {
+                Files.writeString(logFile, "$event\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+            }
+        }
         var pendingPromptId: JsonElement? = null
         var pendingPromptSession = ""
-        val sessionMcpServers = mutableMapOf<String, JsonElement?>()
+        val sessionMcpServers = ConcurrentHashMap<String, JsonElement>()
+        val openSessions = ConcurrentHashMap.newKeySet<String>()
+        val closedSessions = Collections.synchronizedList(mutableListOf<String>())
         var model = "default"
         var effort = "medium"
         var legacyModel = "gpt-a[medium]"
         var authed = false
-        var sessions = 0
+        val sessions = AtomicInteger(0)
         var clientFs = false
         var sessionCwd = "."
         val jailAnswers = sortedMapOf<Int, String>()
@@ -167,7 +186,14 @@ object FakeAcpAgent {
                 "initialize" -> result(id!!, buildJsonObject {
                     clientFs = params?.get("clientCapabilities")?.jsonObject?.get("fs")?.jsonObject?.get("writeTextFile")?.jsonPrimitive?.content == "true"
                     put("protocolVersion", 1)
-                    put("agentCapabilities", buildJsonObject { put("loadSession", false) })
+                    put("agentCapabilities", buildJsonObject {
+                        put("loadSession", false)
+                        if (mode != "no-close") {
+                            put("sessionCapabilities", buildJsonObject {
+                                put("close", buildJsonObject {})
+                            })
+                        }
+                    })
                     put("agentInfo", buildJsonObject {
                         put("name", "fake-acp-agent")
                         put("version", "1.0")
@@ -197,12 +223,25 @@ object FakeAcpAgent {
                         "model" -> model = value
                         "effort", "reasoning_effort" -> effort = value
                     }
-                    result(id!!, buildJsonObject {
-                        if (mode == "codex") put("configOptions", buildJsonArray {
-                            add(select("model", "model", model, "gpt-a", "gpt-b"))
-                            if (model == "gpt-b") add(select("reasoning_effort", "thought_level", effort, "low", "medium", "high"))
+                    if (mode == "slow-config") {
+                        val reqId = id!!
+                        val sid = params["sessionId"]?.jsonPrimitive?.content ?: ""
+                        logEvent("config_start:$sid")
+                        Thread({
+                            Thread.sleep(600)
+                            result(reqId, buildJsonObject {})
+                        }, "fake-acp-slow-config").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    } else {
+                        result(id!!, buildJsonObject {
+                            if (mode == "codex") put("configOptions", buildJsonArray {
+                                add(select("model", "model", model, "gpt-a", "gpt-b"))
+                                if (model == "gpt-b") add(select("reasoning_effort", "thought_level", effort, "low", "medium", "high"))
+                            })
                         })
-                    })
+                    }
                 }
 
                 "session/set_model" -> {
@@ -211,46 +250,77 @@ object FakeAcpAgent {
                 }
 
                 "session/new" -> {
-                    sessions++
-                    val sid = "sess_fake_$sessions"
+                    val count = sessions.incrementAndGet()
+                    val sid = "sess_fake_$count"
                     sessionCwd = params?.get("cwd")?.jsonPrimitive?.content ?: "."
-                    sessionMcpServers[sid] = params?.get("mcpServers")
-                    if (mode == "auth" && !authed) send(buildJsonObject {
-                        put("jsonrpc", "2.0")
-                        put("id", id!!)
-                        put("error", buildJsonObject {
-                            put("code", -32000)
-                            put("message", "Authentication required")
-                        })
-                    }) else result(id!!, buildJsonObject {
-                        put("sessionId", sid)
-                        when (mode) {
-                            "options" -> put("configOptions", buildJsonArray {
-                                add(select("model", "model", model, "default", "sonnet", "opus"))
-                                add(select("effort", "thought_level", effort, "low", "medium", "high"))
+                    params?.get("mcpServers")?.let { sessionMcpServers[sid] = it }
+                    if (mode == "auth" && !authed) {
+                        send(buildJsonObject {
+                            put("jsonrpc", "2.0")
+                            put("id", id!!)
+                            put("error", buildJsonObject {
+                                put("code", -32000)
+                                put("message", "Authentication required")
                             })
-                            "codex" -> {
-                                model = "gpt-a"
-                                put("configOptions", buildJsonArray { add(select("model", "model", model, "gpt-a", "gpt-b")) })
-                            }
-                            "legacy" -> {
-                                put("configOptions", buildJsonArray { add(select("model", "model", "gpt-a", "gpt-a", "gpt-b")) })
-                                put("models", buildJsonObject {
-                                    put("currentModelId", legacyModel)
-                                    put("availableModels", buildJsonArray {
-                                        for (m in listOf("gpt-a", "gpt-b")) {
-                                            for (e in listOf("low", "medium", "high")) {
-                                                add(buildJsonObject {
-                                                    put("modelId", "$m[$e]")
-                                                    put("name", "$m $e")
-                                                })
-                                            }
-                                        }
-                                    })
-                                })
-                            }
+                        })
+                    } else if (mode == "slow-new") {
+                        val reqId = id!!
+                        logEvent("new_start:$sid")
+                        Thread({
+                            Thread.sleep(600)
+                            openSessions.add(sid)
+                            logEvent("new:$sid")
+                            result(reqId, buildJsonObject { put("sessionId", sid) })
+                        }, "fake-acp-slow-new").apply {
+                            isDaemon = true
+                            start()
                         }
-                    })
+                    } else {
+                        openSessions.add(sid)
+                        logEvent("new:$sid")
+                        result(id!!, buildJsonObject {
+                            put("sessionId", sid)
+                            when (mode) {
+                                "options", "slow-config" -> put("configOptions", buildJsonArray {
+                                    add(select("model", "model", model, "default", "sonnet", "opus"))
+                                    add(select("effort", "thought_level", effort, "low", "medium", "high"))
+                                })
+                                "codex" -> {
+                                    model = "gpt-a"
+                                    put("configOptions", buildJsonArray { add(select("model", "model", model, "gpt-a", "gpt-b")) })
+                                }
+                                "legacy" -> {
+                                    put("configOptions", buildJsonArray { add(select("model", "model", "gpt-a", "gpt-a", "gpt-b")) })
+                                    put("models", buildJsonObject {
+                                        put("currentModelId", legacyModel)
+                                        put("availableModels", buildJsonArray {
+                                            for (m in listOf("gpt-a", "gpt-b")) {
+                                                for (e in listOf("low", "medium", "high")) {
+                                                    add(buildJsonObject {
+                                                        put("modelId", "$m[$e]")
+                                                        put("name", "$m $e")
+                                                    })
+                                                }
+                                            }
+                                        })
+                                    })
+                                }
+                            }
+                        })
+                    }
+                }
+
+                "session/close" -> {
+                    val sid = params?.get("sessionId")?.jsonPrimitive?.content ?: ""
+                    if (pendingPromptId != null && pendingPromptSession == sid) {
+                        result(pendingPromptId!!, buildJsonObject { put("stopReason", "cancelled") })
+                        pendingPromptId = null
+                    }
+                    openSessions.remove(sid)
+                    closedSessions.add(sid)
+                    sessionMcpServers.remove(sid)
+                    logEvent("close:$sid")
+                    result(id!!, buildJsonObject {})
                 }
 
                 "session/prompt" -> {
@@ -359,9 +429,10 @@ object FakeAcpAgent {
                             update(sid, textChunk("agent_message_chunk", "model=$model;legacy=$legacyModel"))
                             result(id!!, buildJsonObject { put("stopReason", "end_turn") })
                         }
-                        "count" -> {
+                        "count", "slow-new", "slow-config", "no-close" -> {
                             val seen = Regex("MARKER_\\w+").findAll(text).map { it.value }.toList().joinToString(",")
-                            update(sid, textChunk("agent_message_chunk", "sessions=$sessions;pid=${ProcessHandle.current().pid()};seen=$seen"))
+                            update(sid, textChunk("agent_message_chunk",
+                                "sessions=${sessions.get()};pid=${ProcessHandle.current().pid()};open=${openSessions.size};closed=${closedSessions.size};seen=$seen"))
                             result(id!!, buildJsonObject { put("stopReason", "end_turn") })
                         }
                         "slow" -> {
@@ -375,6 +446,7 @@ object FakeAcpAgent {
                         "hang" -> {
                             pendingPromptId = id
                             pendingPromptSession = sid
+                            logEvent("prompt_start:$sid")
                             // stay quiet so the client times out and sends session/cancel
                         }
                         "mcp" -> {
@@ -396,9 +468,13 @@ object FakeAcpAgent {
                     }
                 }
 
-                "session/cancel" -> pendingPromptId?.let {
-                    result(it, buildJsonObject { put("stopReason", "cancelled") })
-                    pendingPromptId = null
+                "session/cancel" -> {
+                    val sid = params?.get("sessionId")?.jsonPrimitive?.content ?: pendingPromptSession
+                    logEvent("cancel:$sid")
+                    pendingPromptId?.let {
+                        result(it, buildJsonObject { put("stopReason", "cancelled") })
+                        pendingPromptId = null
+                    }
                 }
             }
         }

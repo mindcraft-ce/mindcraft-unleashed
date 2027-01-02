@@ -1,14 +1,17 @@
 package org.mindcraftce.mindcraftUnleashed.client.llm.acp
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -27,6 +30,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 class AcpRequestException(val code: Int, message: String, val data: JsonElement?) :
@@ -49,18 +53,32 @@ class AcpConnection private constructor(private val spec: Spec) {
         val display: String get() = command.joinToString(" ")
     }
 
+    private class PendingRequest(
+        val deferred: CompletableDeferred<JsonElement>,
+        val onAbandoned: ((JsonElement) -> Unit)? = null,
+        val ignoreResponse: Boolean = false,
+        val method: String = "",
+    ) {
+        var abandoned: Boolean = false
+        var resolved: Boolean = false
+        var result: JsonElement? = null
+    }
+
     private val logger = LoggerFactory.getLogger("MindcraftACP")
     private val startLock = Mutex()
+    private val processLock = Any()
     @Volatile private var process: Process? = null
     @Volatile private var writer: BufferedWriter? = null
+    @Volatile private var closed = false
     private val writeLock = Any()
 
     private val nextId = AtomicLong(1)
-    private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonElement>>()
+    private val pending = ConcurrentHashMap<Long, PendingRequest>()
 
     private val sessionListeners = ConcurrentHashMap<String, (JsonObject) -> Unit>()
 
     @Volatile var authenticated = false
+    @Volatile private var sessionCloseUnsupported = false
 
     // bumped on every restart
     @Volatile var generation = 0L
@@ -72,6 +90,14 @@ class AcpConnection private constructor(private val spec: Spec) {
     fun supportsImageInput(): Boolean =
         agentInfo?.obj("agentCapabilities")?.obj("promptCapabilities")?.bool("image") == true
 
+    fun supportsSessionClose(): Boolean {
+        val close = agentInfo?.obj("agentCapabilities")?.obj("sessionCapabilities")?.get("close") ?: return false
+        return close !is JsonNull && (close !is JsonPrimitive || close.booleanOrNull != false)
+    }
+
+    internal val isAlive: Boolean
+        get() = process?.isAlive == true
+
     fun addSessionListener(sessionId: String, listener: (JsonObject) -> Unit) {
         sessionListeners[sessionId] = listener
     }
@@ -81,18 +107,22 @@ class AcpConnection private constructor(private val spec: Spec) {
     }
 
     suspend fun ensureStarted(timeoutMs: Long) {
-        if (process?.isAlive == true) return
+        if (process?.isAlive == true && agentInfo != null && !closed) return
         startLock.withLock {
-            if (process?.isAlive == true) return
+            if (process?.isAlive == true && agentInfo != null && !closed) return
             start(timeoutMs)
         }
     }
 
     private suspend fun start(timeoutMs: Long) {
-        failAllPending("ACP agent process restarting")
+        if (closed || AcpConnections.shuttingDown) {
+            throw IllegalStateException("ACP connection closed")
+        }
+        detachAndTerminate(expectedProc = null, reason = "ACP agent process restarting", markClosed = false)
 
         logger.info("Starting ACP agent: ${spec.display} (${spec.lane})")
         authenticated = false
+        sessionCloseUnsupported = false
         generation++
         val builder = ProcessBuilder(spec.command)
         // inherited CLAUDECODE trips claude-agent-acp's nested session guard, drop it since the agent has its own stdio (acpEnv can still add it back)
@@ -105,8 +135,23 @@ class AcpConnection private constructor(private val spec: Spec) {
             throw IllegalStateException(
                 "Failed to launch ACP agent '${spec.display}'. Is it installed and on PATH? (${e.message})", e)
         }
-        process = proc
-        writer = proc.outputStream.bufferedWriter()
+        val aborted = synchronized(processLock) {
+            if (closed || AcpConnections.shuttingDown) {
+                true
+            } else {
+                process = proc
+                synchronized(writeLock) {
+                    writer = proc.outputStream.bufferedWriter()
+                }
+                false
+            }
+        }
+        if (aborted) {
+            val initialDescendants = runCatching { proc.toHandle().descendants().toList().reversed() }.getOrDefault(emptyList())
+            runCatching { proc.outputStream.close() }
+            terminateProcess(proc, initialDescendants = initialDescendants)
+            throw IllegalStateException("ACP connection closed")
+        }
 
         Thread({ readLoop(proc) }, "acp-reader-${spec.command.first()}").apply {
             isDaemon = true
@@ -117,42 +162,110 @@ class AcpConnection private constructor(private val spec: Spec) {
             start()
         }
 
-        val result = withTimeout(timeoutMs) {
-            request("initialize", buildJsonObject {
-                put("protocolVersion", 1)
-                putJsonObject("clientCapabilities") {
-                    // only advertise fs when there's a jail
-                    putJsonObject("fs") {
-                        put("readTextFile", spec.jail != null)
-                        put("writeTextFile", spec.jail != null)
+        val result = try {
+            withTimeout(timeoutMs) {
+                request("initialize", buildJsonObject {
+                    put("protocolVersion", 1)
+                    putJsonObject("clientCapabilities") {
+                        // only advertise fs when there's a jail
+                        putJsonObject("fs") {
+                            put("readTextFile", spec.jail != null)
+                            put("writeTextFile", spec.jail != null)
+                        }
+                        put("terminal", false)
                     }
-                    put("terminal", false)
-                }
-                putJsonObject("clientInfo") {
-                    put("name", "mindcraft-unleashed")
-                    put("title", "Mindcraft Unleashed")
-                    put("version", "1.0")
-                }
-            })
-        }.jsonObject
-        agentInfo = result
+                    putJsonObject("clientInfo") {
+                        put("name", "mindcraft-unleashed")
+                        put("title", "Mindcraft Unleashed")
+                        put("version", "1.0")
+                    }
+                })
+            }.jsonObject
+        } catch (e: Throwable) {
+            detachAndTerminate(expectedProc = proc, reason = "ACP agent initialize failed", markClosed = false)
+            throw e
+        }
+        synchronized(processLock) {
+            if (process !== proc || closed || AcpConnections.shuttingDown) {
+                throw IllegalStateException("ACP connection closed")
+            }
+            agentInfo = result
+        }
         val name = result.obj("agentInfo")?.str("name") ?: spec.command.first()
         logger.info("ACP agent ready: $name ${result.obj("agentInfo")?.str("version") ?: ""} (${spec.lane}, protocolVersion=${result["protocolVersion"]})")
     }
 
-    suspend fun request(method: String, params: JsonObject): JsonElement {
+    suspend fun request(
+        method: String,
+        params: JsonObject,
+        onAbandoned: ((JsonElement) -> Unit)? = null,
+    ): JsonElement {
         val id = nextId.getAndIncrement()
-        val deferred = CompletableDeferred<JsonElement>()
-        pending[id] = deferred
+        val entry = PendingRequest(CompletableDeferred(), onAbandoned = onAbandoned, method = method)
+        pending[id] = entry
         try {
             send {
                 put("id", id)
                 put("method", method)
                 put("params", params)
             }
-            return deferred.await()
-        } finally {
-            pending.remove(id)
+        } catch (e: Throwable) {
+            pending.remove(id, entry)
+            throw e
+        }
+        try {
+            return entry.deferred.await()
+        } catch (e: Throwable) {
+            val lateResult = synchronized(entry) {
+                entry.abandoned = true
+                if (entry.resolved) {
+                    entry.result
+                } else {
+                    if (entry.onAbandoned == null) pending.remove(id, entry)
+                    null
+                }
+            }
+            if (lateResult != null) {
+                runCatching { onAbandoned?.invoke(lateResult) }
+            }
+            throw e
+        }
+    }
+
+    private fun canCloseSession(expectedGeneration: Long): Boolean =
+        !closed && process?.isAlive == true && generation == expectedGeneration &&
+            supportsSessionClose() && !sessionCloseUnsupported
+
+    suspend fun closeSession(sessionId: String, expectedGeneration: Long, timeoutMs: Long = SESSION_CLOSE_TIMEOUT_MS) {
+        if (AcpConnections.shuttingDown || !canCloseSession(expectedGeneration)) return
+        withContext(NonCancellable) {
+            try {
+                withTimeout(timeoutMs) {
+                    request("session/close", buildJsonObject { put("sessionId", sessionId) })
+                }
+            } catch (e: AcpRequestException) {
+                if (e.code == -32601) sessionCloseUnsupported = true
+                logger.debug("ACP: session/close {} failed ({}): {}", sessionId, e.code, e.message)
+            } catch (e: Exception) {
+                logger.debug("ACP: session/close {} failed: {}", sessionId, e.message)
+            }
+        }
+    }
+
+    fun closeSessionAsync(sessionId: String, expectedGeneration: Long) {
+        if (!canCloseSession(expectedGeneration)) return
+        val id = nextId.getAndIncrement()
+        val entry = PendingRequest(CompletableDeferred(), ignoreResponse = true, method = "session/close")
+        pending[id] = entry
+        try {
+            send {
+                put("id", id)
+                put("method", "session/close")
+                put("params", buildJsonObject { put("sessionId", sessionId) })
+            }
+        } catch (e: Exception) {
+            pending.remove(id, entry)
+            logger.debug("ACP: failed to send session/close for {}: {}", sessionId, e.message)
         }
     }
 
@@ -162,12 +275,12 @@ class AcpConnection private constructor(private val spec: Spec) {
     }
 
     private fun send(body: JsonObjectBuilder.() -> Unit) {
-        val w = writer ?: throw IllegalStateException("ACP connection not started")
         val line = buildJsonObject {
             put("jsonrpc", "2.0")
             body()
         }.toString()
         synchronized(writeLock) {
+            val w = writer ?: throw IllegalStateException("ACP connection not started")
             w.write(line)
             w.write("\n")
             w.flush()
@@ -187,7 +300,9 @@ class AcpConnection private constructor(private val spec: Spec) {
         } catch (e: Exception) {
             logger.warn("ACP: reader for '${spec.display}' terminated: ${e.message}")
         } finally {
-            failAllPending("ACP agent process exited (${spec.display})")
+            if (process === proc) {
+                failAllPending("ACP agent process exited (${spec.display})")
+            }
         }
     }
 
@@ -206,16 +321,35 @@ class AcpConnection private constructor(private val spec: Spec) {
         val method = message.str("method")
         when {
             method == null && id != null -> {
-                val deferred = pending.remove(id) ?: run {
+                val entry = pending.remove(id) ?: run {
                     logger.debug("ACP: response for unknown/abandoned request id=$id")
                     return
                 }
                 val error = message.obj("error")
+                if (entry.ignoreResponse) {
+                    if (error != null) {
+                        val code = error.int("code") ?: 0
+                        if (entry.method == "session/close" && code == -32601) sessionCloseUnsupported = true
+                        logger.debug("ACP: {} (id={}) returned error {}: {}", entry.method, id, code, error.str("message"))
+                    }
+                    return
+                }
                 if (error != null) {
-                    deferred.completeExceptionally(
+                    synchronized(entry) { entry.resolved = true }
+                    entry.deferred.completeExceptionally(
                         AcpRequestException(error.int("code") ?: 0, error.str("message") ?: "unknown ACP error", error["data"]))
                 } else {
-                    deferred.complete(message["result"] ?: JsonNull)
+                    val res = message["result"] ?: JsonNull
+                    val abandoned = synchronized(entry) {
+                        entry.resolved = true
+                        entry.result = res
+                        entry.abandoned
+                    }
+                    if (abandoned) {
+                        runCatching { entry.onAbandoned?.invoke(res) }
+                    } else {
+                        entry.deferred.complete(res)
+                    }
                 }
             }
             method != null && id != null -> handleAgentRequest(id, method, message.obj("params"))
@@ -329,28 +463,114 @@ class AcpConnection private constructor(private val spec: Spec) {
     }
 
     private fun failAllPending(reason: String) {
-        for (id in pending.keys.toList()) pending.remove(id)?.completeExceptionally(IllegalStateException(reason))
+        for (id in pending.keys.toList()) {
+            val entry = pending.remove(id) ?: continue
+            synchronized(entry) { entry.resolved = true }
+            if (!entry.ignoreResponse) {
+                entry.deferred.completeExceptionally(IllegalStateException(reason))
+            }
+        }
     }
 
-    fun close() {
-        failAllPending("ACP connection closed")
-        runCatching { writer?.close() }
-        process?.let { proc ->
-            val descendants = runCatching { proc.toHandle().descendants().toList().reversed() }.getOrDefault(emptyList())
-            descendants.forEach { runCatching { it.destroy() } }
-            runCatching { proc.destroy() }
+    fun close() = close(GRACEFUL_STOP_MS, FORCE_STOP_MS)
+
+    internal fun close(graceMs: Long, forceWaitMs: Long = FORCE_STOP_MS) {
+        detachAndTerminate(
+            expectedProc = null,
+            reason = "ACP connection closed",
+            markClosed = true,
+            graceMs = graceMs,
+            forceWaitMs = forceWaitMs,
+        )
+    }
+
+    private fun detachAndTerminate(
+        expectedProc: Process?,
+        reason: String,
+        markClosed: Boolean,
+        graceMs: Long = GRACEFUL_STOP_MS,
+        forceWaitMs: Long = FORCE_STOP_MS,
+    ) {
+        val proc: Process?
+        val w: BufferedWriter?
+        synchronized(processLock) {
+            if (markClosed) closed = true
+            if (expectedProc != null && process !== expectedProc) return
+            proc = process
+            process = null
+            agentInfo = null
+            w = synchronized(writeLock) {
+                writer.also { writer = null }
+            }
         }
-        process = null
-        writer = null
+        val initialDescendants = proc?.let {
+            runCatching { it.toHandle().descendants().toList().reversed() }.getOrDefault(emptyList())
+        }.orEmpty()
+        failAllPending(reason)
+        runCatching { w?.close() }
+        proc?.let { terminateProcess(it, graceMs, forceWaitMs, initialDescendants) }
     }
 
     companion object {
+        internal const val SESSION_CLOSE_TIMEOUT_MS = 5_000L
+        internal const val GRACEFUL_STOP_MS = 3_000L
+        internal const val FORCE_STOP_MS = 2_000L
+
         internal fun create(spec: Spec) = AcpConnection(spec)
+
+        internal fun terminateProcess(
+            proc: Process,
+            graceMs: Long = GRACEFUL_STOP_MS,
+            forceWaitMs: Long = FORCE_STOP_MS,
+            initialDescendants: List<ProcessHandle> = emptyList(),
+        ) {
+            val handle = proc.toHandle()
+            val all = LinkedHashSet<ProcessHandle>()
+            // include descendants captured before stdin EOF in case proc exited immediately and reparented children
+            all.addAll(initialDescendants)
+            runCatching { handle.descendants().toList().reversed() }.getOrDefault(emptyList()).forEach { all.add(it) }
+            all.add(handle)
+
+            all.forEach { runCatching { it.destroy() } }
+            awaitAllDead(all, graceMs)
+
+            // re-collect any children spawned while shutting down
+            if (proc.isAlive) {
+                runCatching { handle.descendants().toList().reversed() }.getOrDefault(emptyList()).forEach { all.add(it) }
+            }
+            val survivors = all.filter { runCatching { it.isAlive }.getOrDefault(false) }
+            if (survivors.isNotEmpty()) {
+                survivors.forEach { runCatching { it.destroyForcibly() } }
+                awaitAllDead(survivors, forceWaitMs)
+            }
+            runCatching { if (!proc.isAlive) proc.waitFor() }
+        }
+
+        private fun awaitAllDead(handles: Collection<ProcessHandle>, timeoutMs: Long) {
+            if (timeoutMs <= 0L) return
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            for (h in handles) {
+                if (!runCatching { h.isAlive }.getOrDefault(false)) continue
+                val remainingNs = deadline - System.nanoTime()
+                if (remainingNs <= 0L) break
+                try {
+                    h.onExit().get(remainingNs, TimeUnit.NANOSECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                } catch (_: Exception) {
+                    // TimeoutException / ExecutionException / CancellationException: proceed to force-kill
+                }
+            }
+        }
     }
 }
 
 object AcpConnections {
-    private val connections = ConcurrentHashMap<AcpConnection.Spec, AcpConnection>()
+    private class Entry(val connection: AcpConnection, var refs: Int = 0)
+
+    private val lock = Any()
+    private val entries = HashMap<AcpConnection.Spec, Entry>()
 
     @Volatile var shuttingDown = false
         private set
@@ -358,17 +578,49 @@ object AcpConnections {
     init {
         Runtime.getRuntime().addShutdownHook(Thread({
             shuttingDown = true
-            connections.values.forEach { it.close() }
+            val toClose = synchronized(lock) {
+                entries.values.map { it.connection }.also { entries.clear() }
+            }
+            if (toClose.size == 1) {
+                runCatching { toClose[0].close() }
+            } else if (toClose.size > 1) {
+                val threads = toClose.mapIndexed { i, conn ->
+                    Thread({ runCatching { conn.close() } }, "acp-shutdown-$i").apply { start() }
+                }
+                threads.forEach { runCatching { it.join(AcpConnection.GRACEFUL_STOP_MS + AcpConnection.FORCE_STOP_MS + 1_000L) } }
+            }
         }, "acp-shutdown"))
     }
 
-    fun get(spec: AcpConnection.Spec): AcpConnection =
-        connections.computeIfAbsent(spec) { AcpConnection.create(it) }
+    fun acquire(spec: AcpConnection.Spec): AcpConnection = synchronized(lock) {
+        val entry = entries.getOrPut(spec) { Entry(AcpConnection.create(spec)) }
+        entry.refs++
+        entry.connection
+    }
+
+    fun get(spec: AcpConnection.Spec): AcpConnection = acquire(spec)
 
     fun release(connection: AcpConnection) {
-        connections.entries.removeIf { it.value === connection }
-        connection.close()
+        val shouldClose = synchronized(lock) {
+            val it = entries.entries.iterator()
+            var close = false
+            while (it.hasNext()) {
+                val entry = it.next().value
+                if (entry.connection === connection) {
+                    entry.refs--
+                    if (entry.refs <= 0) {
+                        it.remove()
+                        close = true
+                    }
+                    break
+                }
+            }
+            close
+        }
+        if (shouldClose) connection.close()
     }
+
+    internal fun activeConnectionCount(): Int = synchronized(lock) { entries.size }
 
     fun tokenize(commandLine: String): List<String> {
         val tokens = mutableListOf<String>()

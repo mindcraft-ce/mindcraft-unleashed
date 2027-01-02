@@ -13,14 +13,21 @@ import org.mindcraftce.mindcraftUnleashed.core.llm.CallerTaggedLlmClient
 import org.mindcraftce.mindcraftUnleashed.core.llm.LlmCaller
 import org.mindcraftce.mindcraftUnleashed.core.llm.LlmClient
 import org.mindcraftce.mindcraftUnleashed.core.llm.LlmProviders
+import org.mindcraftce.mindcraftUnleashed.core.llm.LlmTuning
 import org.mindcraftce.mindcraftUnleashed.core.llm.SpendMeter
+import java.util.concurrent.atomic.AtomicLong
 
 // short health check completion against an endpoint, billed to SpendMeter
 object EndpointProbe {
     const val MAX_TOKENS = 64
     private const val TIMEOUT_SECONDS = 30
+    private val probeIds = AtomicLong(0)
 
-    suspend fun run(config: LlmConfig, meter: SpendMeter, create: (LlmConfig) -> LlmClient = { LlmProvider.create(it) }): JsonObject {
+    suspend fun run(
+        config: LlmConfig,
+        meter: SpendMeter,
+        create: (LlmConfig) -> LlmClient = { LlmProvider.create(it, LlmTuning(loop = "probe-${probeIds.incrementAndGet()}")) },
+    ): JsonObject {
         val label = "${config.provider}/${config.model}"
         fun failed(error: String, latencyMs: Long? = null) = buildJsonObject {
             put("ok", false)
@@ -37,11 +44,14 @@ object EndpointProbe {
             record = "",
             replay = "",
             budget = null,
+            acpReuseSession = false,
         )
         val started = System.nanoTime()
         fun elapsed() = (System.nanoTime() - started) / 1_000_000
+        var raw: LlmClient? = null
         return try {
-            val client = CallerTaggedLlmClient(BudgetedLlmClient(create(probe), meter), LlmCaller("probe"))
+            raw = create(probe)
+            val client = CallerTaggedLlmClient(BudgetedLlmClient(raw, meter), LlmCaller("probe"))
             val response = withTimeout((TIMEOUT_SECONDS + 5) * 1000L) {
                 client.chatCompletion(listOf(ChatMessage("user", "Reply with the single word OK.")), maxTokens = MAX_TOKENS)
             }
@@ -66,6 +76,8 @@ object EndpointProbe {
             throw e
         } catch (e: Exception) {
             failed(e.message ?: e.toString(), elapsed())
+        } finally {
+            runCatching { (raw as? AutoCloseable)?.close() }
         }
     }
 

@@ -8,7 +8,7 @@ base.archivesName.set("${rootProject.property("archives_base_name")}-fabric")
 
 extra["deployProperty"] = "modsDir"
 extra["deployEnv"] = "MODS_DIR"
-extra["deployInstance"] = "26.3"
+extra["deployInstance"] = "26.4.1"
 apply(from = rootProject.file("gradle/loader.gradle.kts"))
 
 dependencies {

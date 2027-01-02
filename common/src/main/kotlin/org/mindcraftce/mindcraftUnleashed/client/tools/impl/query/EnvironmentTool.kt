@@ -3,6 +3,7 @@ package org.mindcraftce.mindcraftUnleashed.client.tools.impl.query
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.core.registries.Registries
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
+import org.mindcraftce.mindcraftUnleashed.client.compat.rootCommandNames
 import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.platform.Platform
 import org.mindcraftce.mindcraftUnleashed.client.tools.Tool
@@ -53,7 +54,7 @@ object EnvironmentTool : Tool {
         val players = conn?.onlinePlayers?.map { it.profile.name() }?.sorted().orEmpty()
         appendLine("Players online (${players.size}): ${players.take(40).joinToString().ifEmpty { "-" }}" + if (players.size > 40) ", ..." else "")
         // plugins register commands as "<plugin>:<command>", vanilla is "minecraft:..."
-        val namespaces = conn?.commands?.root?.children?.mapNotNull { it.name.substringBefore(':', "").ifEmpty { null } }
+        val namespaces = conn?.rootCommandNames()?.mapNotNull { it.substringBefore(':', "").ifEmpty { null } }
             ?.filter { it != "minecraft" && it != "bukkit" }?.groupingBy { it }?.eachCount().orEmpty()
         if (namespaces.isNotEmpty()) appendLine("Server command groups (plugins or mods): " +
             namespaces.entries.sortedByDescending { it.value }.take(30).joinToString { "${it.key} (${it.value})" })

@@ -14,7 +14,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 import net.minecraft.client.input.CharacterEvent
-import net.minecraft.client.input.KeyEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Registry
 import net.minecraft.core.registries.BuiltInRegistries
@@ -30,6 +29,7 @@ import org.graalvm.polyglot.proxy.ProxyObject
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
 import org.mindcraftce.mindcraftUnleashed.client.cleanup
 import org.mindcraftce.mindcraftUnleashed.client.compat.currentScreen
+import org.mindcraftce.mindcraftUnleashed.client.compat.keyEvent
 import org.mindcraftce.mindcraftUnleashed.client.compat.showScreen
 import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.platform.Platform
@@ -225,10 +225,10 @@ object ScriptApi {
             return inCaller(rt) {
                 if (onMainThread { client.currentScreen() } == null) return@inCaller false
                 try {
-                    onMainThread { client.currentScreen()?.let { s -> chord.forEach { s.keyPressed(KeyEvent(it, 0, mods)) } } }
+                    onMainThread { client.currentScreen()?.let { s -> chord.forEach { s.keyPressed(keyEvent(it, mods)) } } }
                     delay(ms.coerceIn(30, 5_000).toLong())
                 } finally {
-                    cleanup { onMainThread { client.currentScreen()?.let { s -> chord.reversed().forEach { s.keyReleased(KeyEvent(it, 0, mods)) } } } }
+                    cleanup { onMainThread { client.currentScreen()?.let { s -> chord.reversed().forEach { s.keyReleased(keyEvent(it, mods)) } } } }
                 }
                 true
             }

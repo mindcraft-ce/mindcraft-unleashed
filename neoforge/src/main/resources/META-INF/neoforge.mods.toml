@@ -32,7 +32,7 @@ side = "CLIENT"
 [[dependencies.mindcraft_unleashed]]
 modId = "kotlinforforge"
 type = "required"
-versionRange = "[6,)"
+versionRange = "[${kff_version},)"
 ordering = "NONE"
 side = "CLIENT"
 

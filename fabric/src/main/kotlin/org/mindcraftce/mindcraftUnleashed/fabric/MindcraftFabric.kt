@@ -5,8 +5,6 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry
 import net.minecraft.client.KeyMapping
 import net.minecraft.resources.Identifier
 import org.mindcraftce.mindcraftUnleashed.client.platform.ClientHooks
@@ -34,7 +32,7 @@ class MindcraftFabric : ClientModInitializer {
         ClientPlayConnectionEvents.JOIN.register { _, _, client -> ClientHooks.onJoin(client) }
         ClientPlayConnectionEvents.DISCONNECT.register { _, _ -> ClientHooks.onDisconnect() }
 
-        HudElementRegistry.addLast(HUD_ID, HudElement { ctx, _ -> ClientHooks.renderHud(ctx) })
+        registerHudLayer(HUD_ID, ClientHooks::renderHud)
     }
 
     companion object {

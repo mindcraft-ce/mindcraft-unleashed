@@ -19,7 +19,7 @@ dependencies {
 }
 
 tasks.processResources {
-    val props = listOf("mc_min", "mc_max")
+    val props = listOf("mc_min", "mc_max", "kff_version")
         .associateWith { project.property(it)!! } + ("version" to project.version)
     inputs.properties(props)
     filteringCharset = "UTF-8"

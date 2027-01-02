@@ -6,7 +6,7 @@ import java.util.Properties
 plugins {
     kotlin("jvm") version "2.4.21" apply false
     kotlin("plugin.serialization") version "2.4.21" apply false
-    id("dev.architectury.loom-no-remap") version "1.17.487" apply false
+    id("dev.architectury.loom-no-remap") version "1.17.495" apply false
 }
 
 val mc = providers.gradleProperty("mc").get()

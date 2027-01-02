@@ -4,6 +4,8 @@ import com.mojang.blaze3d.pipeline.RenderTarget
 import com.mojang.blaze3d.platform.InputConstants
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.Screen
+import net.minecraft.client.input.KeyEvent
+import net.minecraft.client.multiplayer.ClientPacketListener
 import net.minecraft.client.player.LocalPlayer
 import net.minecraft.core.HolderLookup
 import net.minecraft.core.component.DataComponents
@@ -24,6 +26,23 @@ fun Minecraft.isHudHidden(): Boolean = gui.hud.isHidden
 fun Minecraft.mainTarget(): RenderTarget = gameRenderer.mainRenderTarget()
 
 val KEYBOARD_INPUT: InputConstants.Type = InputConstants.Type.KEYBOARD
+
+fun keyEvent(key: Int, modifiers: Int): KeyEvent = KeyEvent(key, sdlKeycode(key), modifiers)
+
+private fun sdlKeycode(scancode: Int): Int = when (scancode) {
+    in InputConstants.KEY_A..InputConstants.KEY_Z -> 'a'.code + (scancode - InputConstants.KEY_A)
+    in InputConstants.KEY_1..InputConstants.KEY_9 -> '1'.code + (scancode - InputConstants.KEY_1)
+    InputConstants.KEY_0 -> '0'.code
+    InputConstants.KEY_RETURN -> InputConstants.KEYCODE_RETURN
+    InputConstants.KEY_ESCAPE -> 27
+    InputConstants.KEY_BACKSPACE -> InputConstants.KEYCODE_BACKSPACE
+    InputConstants.KEY_TAB -> InputConstants.KEYCODE_TAB
+    InputConstants.KEY_SPACE -> InputConstants.KEYCODE_SPACE
+    InputConstants.KEY_DELETE -> InputConstants.KEYCODE_DELETE
+    else -> scancode or (1 shl 30)
+}
+
+fun ClientPacketListener.rootCommandNames(): List<String> = commands.root.children.map { it.name }
 
 fun SignBlockEntity.sideTexts(): List<SignText> = listOf(getText(SignTextSlot.FRONT), getText(SignTextSlot.BACK))
 

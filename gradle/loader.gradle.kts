@@ -8,7 +8,12 @@ val graalVersion = rootProject.property("graal_version") as String
 
 the<SourceSetContainer>().named("main") {
     (extensions.getByName("kotlin") as SourceDirectorySet)
-        .srcDirs("../core/src/main/kotlin", "../common/src/main/kotlin", "../common/src/compat/${property("compat")}/kotlin")
+        .srcDirs(
+            "../core/src/main/kotlin",
+            "../common/src/main/kotlin",
+            "../common/src/compat/${property("compat")}/kotlin",
+            "src/compat/${property("compat")}/kotlin"
+        )
     resources.srcDir("../common/src/main/resources")
     java.srcDirs("../common/src/main/java", "../common/src/compat/${property("compat")}/java")
 }

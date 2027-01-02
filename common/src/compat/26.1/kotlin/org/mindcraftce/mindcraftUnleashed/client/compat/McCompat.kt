@@ -4,6 +4,8 @@ import com.mojang.blaze3d.pipeline.RenderTarget
 import com.mojang.blaze3d.platform.InputConstants
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.screens.Screen
+import net.minecraft.client.input.KeyEvent
+import net.minecraft.client.multiplayer.ClientPacketListener
 import net.minecraft.client.player.LocalPlayer
 import net.minecraft.core.HolderLookup
 import net.minecraft.world.InteractionHand
@@ -21,6 +23,10 @@ fun Minecraft.isHudHidden(): Boolean = options.hideGui
 fun Minecraft.mainTarget(): RenderTarget = mainRenderTarget
 
 val KEYBOARD_INPUT: InputConstants.Type = InputConstants.Type.KEYSYM
+
+fun keyEvent(key: Int, modifiers: Int): KeyEvent = KeyEvent(key, 0, modifiers)
+
+fun ClientPacketListener.rootCommandNames(): List<String> = commands.root.children.map { it.name }
 
 // front then back
 fun SignBlockEntity.sideTexts(): List<SignText> = listOf(getText(true), getText(false))

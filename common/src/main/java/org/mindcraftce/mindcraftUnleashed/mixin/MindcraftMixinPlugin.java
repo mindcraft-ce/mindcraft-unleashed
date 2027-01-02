@@ -26,8 +26,11 @@ public final class MindcraftMixinPlugin implements IMixinConfigPlugin {
     );
 
     private static final String[] OPTIONAL_HEADLESS_MIXINS = {
+        "AtlasManagerMixin",
+        "ClientBootstrapMixin",
         "PalettedTextureManagerMixin",
-        "StagingBufferMixin"
+        "StagingBufferMixin",
+        "TextureManagerMixin"
     };
 
     private String mixinPackagePath = "";

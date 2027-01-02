@@ -101,19 +101,25 @@ class EntityMeshes(private val client: Minecraft, private val textures: VisionTe
                 val poseStack = args[2] as? PoseStack ?: return null
                 val renderType = args[3] as? RenderType ?: return null
                 val tint = args[6] as? Int ?: -1
+                val uvMapping = args[7]
                 if (renderType.isOutline || (tint ushr 24) < 0x80) return null
+                // skip dynamic GPU-composited paletted overlays (e.g. armor trims) in textured mode
+                if (textured && uvMapping != null && uvMapping !is TextureAtlasSprite) return null
                 @Suppress("UNCHECKED_CAST")
                 (model as Model<Any>).setupAnim(state)
-                addPart(model.root(), poseStack, material(renderType, args[7], tint))
+                addPart(model.root(), poseStack, material(renderType, uvMapping, tint))
             }
             // 26.1: (part, poseStack, renderType, light, overlay, sprite, sheeted, foil, tint, ...)
+            // 26.2+: (part, poseStack, renderType, light, overlay, sprite/uvMapping, tint, ...)
             "submitModelPart" -> {
                 val part = args[0] as? ModelPart ?: return null
                 val poseStack = args[1] as? PoseStack ?: return null
                 val renderType = args[2] as? RenderType ?: return null
-                val tint = args.getOrNull(8) as? Int ?: -1
+                val uvMapping = args[5]
+                val tint = (args.getOrNull(6) as? Int) ?: (args.getOrNull(8) as? Int) ?: -1
                 if (renderType.isOutline || (tint ushr 24) < 0x80) return null
-                addPart(part, poseStack, material(renderType, args[5], tint))
+                if (textured && uvMapping != null && uvMapping !is TextureAtlasSprite) return null
+                addPart(part, poseStack, material(renderType, uvMapping, tint))
             }
         }
         return null

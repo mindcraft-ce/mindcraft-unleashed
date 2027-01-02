@@ -56,7 +56,14 @@ object ItemIcons {
         while (current != null && depth++ < 16) {
             val obj = loadJson(rm, current) ?: break
             (obj["textures"] as? JsonObject)?.forEach { (k, v) ->
-                if (k !in textures) (v as? JsonPrimitive)?.takeIf { it.isString }?.let { textures[k] = it.content }
+                if (k !in textures) {
+                    val value = when (v) {
+                        is JsonPrimitive -> v.takeIf { it.isString }?.content
+                        is JsonObject -> (v["sprite"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        else -> null
+                    }
+                    if (value != null) textures[k] = value
+                }
             }
             val parent = (obj["parent"] as? JsonPrimitive)?.contentOrNull
             if (parent == null || parent.startsWith("builtin/") || parent.endsWith("builtin/generated")) break

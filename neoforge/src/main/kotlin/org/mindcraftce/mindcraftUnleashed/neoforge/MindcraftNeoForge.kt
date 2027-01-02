@@ -8,9 +8,7 @@ import net.neoforged.fml.common.Mod
 import net.neoforged.neoforge.client.event.ClientChatReceivedEvent
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent
 import net.neoforged.neoforge.client.event.ClientTickEvent
-import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent
-import net.neoforged.neoforge.client.gui.GuiLayer
 import org.mindcraftce.mindcraftUnleashed.client.platform.ClientHooks
 import thedarkcolour.kotlinforforge.neoforge.forge.FORGE_BUS
 import thedarkcolour.kotlinforforge.neoforge.forge.MOD_BUS
@@ -31,9 +29,7 @@ object MindcraftNeoForge {
             it.registerCategory(keyCategory)
             it.register(toggleHudKey)
         }
-        MOD_BUS.addListener(RegisterGuiLayersEvent::class.java) {
-            it.registerAboveAll(HUD_ID, GuiLayer { ctx, _ -> ClientHooks.renderHud(ctx) })
-        }
+        registerHudLayer(HUD_ID, ClientHooks::renderHud)
 
         FORGE_BUS.addListener(ClientTickEvent.Post::class.java) { _ ->
             while (toggleHudKey.consumeClick()) ClientHooks.onHudToggle()

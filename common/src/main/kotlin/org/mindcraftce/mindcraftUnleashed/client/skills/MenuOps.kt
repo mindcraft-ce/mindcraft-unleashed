@@ -183,7 +183,7 @@ class MenuOps(private val client: Minecraft) {
     }
 
     suspend fun selectOutputByButton(menu: AbstractContainerMenu, target: Identifier, outputs: List<Int>, maxButtons: Int = MAX_BUTTONS): Int? {
-        val limit = onMainThread { (menu as? StonecutterMenu)?.numberOfVisibleRecipes } ?: maxButtons
+        val limit = onMainThread { (menu as? StonecutterMenu)?.visibleRecipes?.size() } ?: maxButtons
         for (id in 0 until limit.coerceAtMost(maxButtons)) {
             if (!clickButton(menu, id)) continue
             val shown = awaitUntil(BUTTON_SYNC_MS, 50) {

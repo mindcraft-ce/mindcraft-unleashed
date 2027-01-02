@@ -203,7 +203,25 @@ object Processes {
             windows -> javaBin.resolve("java.exe")
             else -> javaBin.resolve("java")
         }
-        val cmd = listOf(java.toString(), "-Xmx128m", "-Dmindcraft.home=${layout.home}", "-cp", System.getProperty("java.class.path"), MAIN) + args
+        val cmd = buildList {
+            add(java.toString())
+            add("-Xms8m")
+            add("-Xmx48m")
+            add("-XX:+UseSerialGC")
+            add("-XX:MaxNewSize=8m")
+            add("-XX:-ShrinkHeapInSteps")
+            if (Runtime.version().feature() >= 25) {
+                add("-XX:+UseCompactObjectHeaders")
+                if (Platform.current().os == "linux") add("-XX:TrimNativeHeapInterval=30000")
+            }
+            add("-XX:TieredStopAtLevel=1")
+            add("-XX:CICompilerCount=1")
+            add("-Dmindcraft.home=${layout.home}")
+            add("-cp")
+            add(System.getProperty("java.class.path"))
+            add(MAIN)
+            addAll(args)
+        }
         val setsid = listOf("/usr/bin/setsid", "/bin/setsid").map(::File).firstOrNull { it.canExecute() }
         return if (detached && !windows && setsid != null) listOf(setsid.path) + cmd else cmd
     }
@@ -211,6 +229,10 @@ object Processes {
     fun spawnDetached(cmd: List<String>, dir: Path, output: Path): Process {
         output.parent.toFile().mkdirs()
         return ProcessBuilder(cmd).directory(dir.toFile())
+            .also { pb ->
+                pb.environment().putIfAbsent("MALLOC_ARENA_MAX", "1")
+                pb.environment().putIfAbsent("MALLOC_TRIM_THRESHOLD_", "131072")
+            }
             .redirectInput(ProcessBuilder.Redirect.from(Hmc.nullFile()))
             .redirectErrorStream(true)
             .redirectOutput(output.toFile())

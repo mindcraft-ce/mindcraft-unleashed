@@ -13,6 +13,7 @@ import org.mindcraftce.mindcraftUnleashed.core.config.SpeechEndpoint
 import org.mindcraftce.mindcraftUnleashed.core.double
 import org.mindcraftce.mindcraftUnleashed.core.str
 import java.io.ByteArrayOutputStream
+import org.mindcraftce.mindcraftUnleashed.core.SharedHttp
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -55,7 +56,7 @@ object SpeechProviders {
 }
 
 class OpenAiCompatibleSpeech(private val cfg: SpeechEndpoint) : SpeechToText, TextToSpeech {
-    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build()
+    private val http: HttpClient get() = SharedHttp.default
     private val base = cfg.baseUrl.trimEnd('/')
 
     // fall back to plain json after a 400 on endpoints without verbose_json (like gpt-4o-transcribe)

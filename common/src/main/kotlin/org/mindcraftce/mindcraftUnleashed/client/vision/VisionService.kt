@@ -49,6 +49,8 @@ class VisionService(private val agent: Agent) {
     private val blockPalette by lazy { BlockPalette(agent.client, agent.scope, textures) }
     private val cache by lazy { SectionCache(agent.client, blockPalette) }
     private val entityMeshes by lazy { EntityMeshes(agent.client, textures) }
+    @Volatile private var cacheWarm = false
+    @Volatile private var texturesWarm = false
     private val frameRef = AtomicReference<VisionFrame?>(null)
     private val seqCounter = AtomicLong(0)
     private val lastConsumedAt = AtomicLong(0)
@@ -65,6 +67,21 @@ class VisionService(private val agent: Agent) {
     fun stop() {
         loopJob?.cancel()
         loopJob = null
+        releaseIdleCache(clearTextures = true)
+    }
+
+    private fun releaseIdleCache(clearTextures: Boolean) {
+        if (renderMutex.isLocked) return
+        if (cacheWarm) {
+            cacheWarm = false
+            cache.clear()
+            blockPalette.clearTintedCache()
+        }
+        if (clearTextures && texturesWarm) {
+            texturesWarm = false
+            blockPalette.clearFaces()
+            textures.clear()
+        }
     }
 
     fun noteConsumed() {
@@ -81,10 +98,19 @@ class VisionService(private val agent: Agent) {
     }
 
     fun tick() {
-        if (!cfg.enabled) return
+        if (!cfg.enabled) {
+            releaseIdleCache(clearTextures = true)
+            return
+        }
+        val idle = System.currentTimeMillis() - lastConsumedAt.get() > cfg.idlePauseMs
+        if (idle) {
+            releaseIdleCache(clearTextures = false)
+            return
+        }
         if (cfg.captureIntervalMs <= 0) return // on demand renders fill the cache themselves
-        if (System.currentTimeMillis() - lastConsumedAt.get() > cfg.idlePauseMs) return
         if (!usingRaycast()) return
+        cacheWarm = true
+        texturesWarm = true
         cache.refresh(budgetNanos = 1_500_000, radiusBlocks = cfg.maxDistance)
     }
 
@@ -92,11 +118,15 @@ class VisionService(private val agent: Agent) {
         cfg.source == "raycast" || (cfg.source == "auto" && screenshotUnavailable.get())
 
     // callers share one render, do not call on main thread
-    suspend fun captureNow(maxAgeMs: Long): VisionFrame? {
+    suspend fun captureNow(maxAgeMs: Long): VisionFrame? = capture(maxAgeMs, consumer = true)
+
+    private suspend fun capture(maxAgeMs: Long, consumer: Boolean): VisionFrame? {
         if (!cfg.enabled) return null
         if (agent.client.player == null || agent.client.level == null) return null
+        if (consumer) noteConsumed()
         fresh(maxAgeMs)?.let { return it }
         return renderMutex.withLock {
+            if (consumer) noteConsumed()
             fresh(maxAgeMs)?.let { return it }
             withContext(Dispatchers.Default) { renderFrame() }
         }
@@ -127,7 +157,7 @@ class VisionService(private val agent: Agent) {
             if (agent.client.player == null || agent.client.level == null) continue
             if (System.currentTimeMillis() - lastConsumedAt.get() > cfg.idlePauseMs) continue
             try {
-                captureNow(maxAgeMs = interval / 2)
+                capture(maxAgeMs = interval / 2, consumer = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -186,6 +216,8 @@ class VisionService(private val agent: Agent) {
         val world = agent.client.level ?: return null
         val player = agent.client.player ?: return null
 
+        cacheWarm = true
+        texturesWarm = true
         var guard = 0
         while (!cache.refresh(budgetNanos = 12_000_000, radiusBlocks = cfg.maxDistance) && ++guard < 5) {
             // warm cold cache

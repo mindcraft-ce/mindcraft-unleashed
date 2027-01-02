@@ -50,7 +50,7 @@ object HuntEntityTool : TypedTool {
         val maxLegs = (args.intArg("maxLegs") ?: 5).coerceIn(0, 12)
 
         val player = agent.client.player ?: return ToolResult.failed("Not connected", ToolCodes.NOT_CONNECTED)
-        val startPos = player.blockPosition()
+        val startPos = onMainThread { player.blockPosition() }
         var killed = 0
         var leg = 0
         val done = HashSet<Int>()
@@ -81,10 +81,10 @@ object HuntEntityTool : TypedTool {
                     killed++
                     val hostileClose = onMainThread { ShelterTool.nearestHostile(agent, LOOT_HOSTILE_CLEARANCE) != null }
                     if (!hostileClose) {
-                        val before = InventorySnapshot.take(player)
-                        val at = target.position()
+                        val before = onMainThread { InventorySnapshot.take(player) }
+                        val at = onMainThread { target.position() }
                         DropPickup.collect(agent, DROP_RADIUS, at) { it.age < DROP_MAX_AGE_TICKS }
-                        InventorySnapshot.diff(before, InventorySnapshot.take(player)).filter { it.value > 0 }
+                        InventorySnapshot.diff(before, onMainThread { InventorySnapshot.take(player) }).filter { it.value > 0 }
                             .forEach { (id, n) -> drops.merge(id.path, n, Int::plus) }
                     }
                     if (killed >= count) return ToolResult.ok(killedText())
@@ -102,15 +102,22 @@ object HuntEntityTool : TypedTool {
                 return ToolResult.failed("No $entityType nearby and searching for more requires Baritone.", ToolCodes.NOT_FOUND)
 
             leg++
-            val pos = player.blockPosition()
+            val pos = onMainThread { player.blockPosition() }
             val (dx, dz) = LEG_DIRS[(leg - 1) % LEG_DIRS.size]
             val dist = LEG_BLOCKS * (1 + (leg - 1) / LEG_DIRS.size)
-            agent.navigation.exploreUntilFound(pos.x + dx * dist, pos.z + dz * dist) {
+            val navRes = agent.navigation.exploreUntilFound(pos.x + dx * dist, pos.z + dz * dist) {
                 huntTarget(agent, entityType, SEARCH_RADIUS, done, adultsOnly = attack) != null
+            }
+            if (navRes == PathResult.CANCELLED) {
+                return if (attack && killed > 0) {
+                    ToolResult.partial("${killedText()} Search cancelled.", ToolCodes.CANCELLED)
+                } else {
+                    ToolResult.cancelled("Hunt for $entityType cancelled while searching.")
+                }
             }
         }
 
-        val traveled = startPos.distManhattan(player.blockPosition())
+        val traveled = startPos.distManhattan(onMainThread { player.blockPosition() })
         return if (attack && killed > 0)
             ToolResult.partial("Hunted $entityType: killed $killed/$count, then found no more within $maxLegs search legs " +
                 "(~$traveled blocks). Stopping the hunt: fewer than requested are spawning nearby.", ToolCodes.INCOMPLETE)

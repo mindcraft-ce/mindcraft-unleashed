@@ -34,6 +34,7 @@ class PlacedBlocks(private val capacity: Int = 4096, private val entityRadius: I
     @Synchronized
     fun forget(pos: BlockPos) {
         cells.remove(pos.asLong())
+        entityPlacements.values.forEach { it.remove(pos) }
     }
 
     @Synchronized

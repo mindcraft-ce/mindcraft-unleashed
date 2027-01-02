@@ -74,10 +74,14 @@ class BlockInteraction(private val client: Minecraft) {
 
         onMainThread { player.aimAt(Vec3.atCenterOf(pos)) }
         delay(50)
-        onMainThread { interactionManager.startDestroyBlock(pos, face) }
         val deadline = System.currentTimeMillis() + timeoutMs
+        var started = false
         var finished = false
         try {
+            onMainThread {
+                interactionManager.startDestroyBlock(pos, face)
+                started = true
+            }
             while (System.currentTimeMillis() < deadline) {
                 if (done(onMainThread { world.getBlockState(pos) })) {
                     finished = true
@@ -90,7 +94,7 @@ class BlockInteraction(private val client: Minecraft) {
             finished = done(onMainThread { world.getBlockState(pos) })
             return finished
         } finally {
-            if (!finished) cleanup { onMainThread { interactionManager.stopDestroyBlock() } }
+            if (!finished) cleanup { onMainThread { if (started) interactionManager.stopDestroyBlock() } }
         }
     }
 
@@ -128,11 +132,11 @@ class BlockInteraction(private val client: Minecraft) {
             onMainThread { player.aimAt(hitPos) }
             delay(100) // let the rotation reach the server first
 
-            if (sneak) {
-                onMainThread { client.options.keyShift.isDown = true }
-                delay(50)
-            }
             try {
+                if (sneak) {
+                    onMainThread { client.options.keyShift.isDown = true }
+                    delay(50)
+                }
                 onMainThread {
                     val hitResult = BlockHitResult(hitPos, face, adjacentPos, false)
                     interactionManager.useItemOn(player, InteractionHand.MAIN_HAND, hitResult)
@@ -142,14 +146,14 @@ class BlockInteraction(private val client: Minecraft) {
                 if (sneak) cleanup { onMainThread { client.options.keyShift.isDown = false } }
             }
 
-            if (awaitUntil(500, intervalMs = 50) { !world.getBlockState(pos).isAir }) {
-                notePlaced(pos)
+            if (awaitUntil(500, intervalMs = 50) { onMainThread { !world.getBlockState(pos).isAir } }) {
+                onMainThread { notePlaced(pos) }
                 return true
             }
         }
 
-        val placedOk = !world.getBlockState(pos).isAir
-        if (placedOk) notePlaced(pos)
+        val placedOk = onMainThread { !world.getBlockState(pos).isAir }
+        if (placedOk) onMainThread { notePlaced(pos) }
         return placedOk
     }
 
@@ -224,11 +228,11 @@ class BlockInteraction(private val client: Minecraft) {
 
         onMainThread { player.aimAt(Vec3.atCenterOf(pos)) }
         delay(50)
-        if (sneak) {
-            onMainThread { client.options.keyShift.isDown = true }
-            delay(100) // shift state reaches the server next tick
-        }
         try {
+            if (sneak) {
+                onMainThread { client.options.keyShift.isDown = true }
+                delay(100) // shift state reaches the server next tick
+            }
             onMainThread {
                 val hitResult = BlockHitResult(Vec3.atCenterOf(pos).relative(side, 0.5), side, pos, false)
                 interactionManager.useItemOn(player, InteractionHand.MAIN_HAND, hitResult)

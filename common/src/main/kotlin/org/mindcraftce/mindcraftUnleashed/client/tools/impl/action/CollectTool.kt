@@ -1,9 +1,10 @@
 package org.mindcraftce.mindcraftUnleashed.client.tools.impl.action
 
 import org.mindcraftce.mindcraftUnleashed.core.tools.intArg
-import kotlinx.coroutines.delay
 import net.minecraft.world.entity.item.ItemEntity
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
+import org.mindcraftce.mindcraftUnleashed.client.awaitUntil
+import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.skills.InventorySnapshot
 import org.mindcraftce.mindcraftUnleashed.client.skills.PathResult
 import org.mindcraftce.mindcraftUnleashed.client.tools.Tool
@@ -23,27 +24,28 @@ object CollectTool : Tool {
         val radius = args.intArg("radius") ?: 16
         val radiusSq = (radius * radius).toDouble()
 
-        val items = world.entitiesForRendering()
-            .filterIsInstance<ItemEntity>()
-            .filter { it.distanceToSqr(player) <= radiusSq }
-            .sortedBy { it.distanceToSqr(player) }
+        val items = onMainThread {
+            world.entitiesForRendering()
+                .filterIsInstance<ItemEntity>()
+                .filter { !it.isRemoved && it.isAlive && it.distanceToSqr(player) <= radiusSq }
+                .sortedBy { it.distanceToSqr(player) }
+                .take(15)
+        }
 
         if (items.isEmpty()) return "No item drops within $radius blocks"
 
-        val before = InventorySnapshot.take(player)
+        val before = onMainThread { InventorySnapshot.take(player) }
 
-        for (item in items.take(15)) {
-            if (item.isRemoved) continue
-            val result = agent.navigation.goTo(item.blockPosition())
+        for (item in items) {
+            val pos = onMainThread { if (item.isRemoved) null else item.blockPosition() } ?: continue
+            val result = agent.navigation.goTo(pos)
+            if (result == PathResult.CANCELLED) break
             if (result == PathResult.SUCCESS) {
-                val pickupStart = System.currentTimeMillis()
-                while (!item.isRemoved && System.currentTimeMillis() - pickupStart < 1500) {
-                    delay(100)
-                }
+                awaitUntil(1500, 100) { onMainThread { item.isRemoved } }
             }
         }
 
-        val after = InventorySnapshot.take(player)
+        val after = onMainThread { InventorySnapshot.take(player) }
         val diff = InventorySnapshot.diff(before, after)
         val gains = InventorySnapshot.formatGains(diff)
 

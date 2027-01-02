@@ -113,7 +113,7 @@ data class ServerState(
 data class BotMeta(
     val name: String,
     val loader: String = "fabric",
-    val memory: String = "3G",
+    val memory: String = "1G",
     val offline: Boolean = false,
     val account: String? = null,
     val research: Boolean = false,

@@ -6,6 +6,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import net.minecraft.client.Minecraft
 import org.mindcraftce.mindcraftUnleashed.core.api.BrainEventBus
+import org.mindcraftce.mindcraftUnleashed.client.cleanup
 import org.mindcraftce.mindcraftUnleashed.client.tools.Tool
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolCodes
 import org.mindcraftce.mindcraftUnleashed.core.tools.ToolResult
@@ -38,14 +39,18 @@ class ActionManager(private val agent: Agent) {
     @Volatile private var currentActionName: String? = null
     @Volatile private var startedAtMs = 0L
 
-    val isBusy: Boolean get() = currentJob?.isActive == true
+    val isBusy: Boolean get() = currentJob?.let { !it.isCompleted } == true
     val currentAction: String? get() = currentActionName
 
     val currentActionAgeMs: Long
         get() = if (isBusy && startedAtMs != 0L) System.currentTimeMillis() - startedAtMs else -1L
 
     suspend fun execute(tool: Tool, args: Map<String, Any?>): ToolResult {
-        agent.modeRunner.awaitSafetyIdle()
+        if (tool.name !in COMBAT_ACTIONS) {
+            agent.modeRunner.awaitSafetyIdle()
+        } else {
+            agent.modeRunner.cancelSelfDefenseAndAwait()
+        }
         interrupt()
         return executeLock.withLock {
             BrainEventBus.emit("action_start", mapOf("action_name" to tool.name, "args" to args.toString()))
@@ -80,6 +85,8 @@ class ActionManager(private val agent: Agent) {
                     if (currentJob === job) cancelBaritone()
                     if (e is ActionAbandonedException) {
                         logger.warn("Action '{}' ignored cancellation for {}ms, abandoning wait", tool.name, CANCEL_GRACE_MS)
+                    } else if (!job.isCompleted) {
+                        cleanup(CANCEL_GRACE_MS) { job.join() }
                     }
                     currentCoroutineContext().ensureActive()
                     val msg = if (timedOut) "Action '${tool.name}' timed out"
@@ -107,5 +114,9 @@ class ActionManager(private val agent: Agent) {
             runCatching { agent.navigation.stopFollowing() }
             runCatching { BaritoneAPI.getProvider().primaryBaritone.pathingBehavior.cancelEverything() }
         }
+    }
+
+    private companion object {
+        val COMBAT_ACTIONS = setOf("huntEntity", "flee", "kite")
     }
 }

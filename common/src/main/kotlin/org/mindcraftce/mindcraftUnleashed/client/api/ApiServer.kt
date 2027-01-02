@@ -23,7 +23,7 @@ class ApiServer(private val agent: Agent, private val config: ApiConfig) {
                     "anyone on the network can control the bot. Set api.authKey or bind 127.0.0.1.")
             }
             server = HttpServer.create(addr, 0).apply {
-                executor = Executors.newCachedThreadPool { r -> Thread(r, "mindcraft-api").apply { isDaemon = true } }
+                executor = Executors.newVirtualThreadPerTaskExecutor()
                 ApiRoutes.register(this, agent, config.authKey)
                 SseHandler.register(this, config.authKey)
                 DashboardHandler.register(this)

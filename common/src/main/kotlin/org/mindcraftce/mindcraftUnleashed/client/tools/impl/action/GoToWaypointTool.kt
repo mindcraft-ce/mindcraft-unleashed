@@ -2,6 +2,7 @@ package org.mindcraftce.mindcraftUnleashed.client.tools.impl.action
 
 import net.minecraft.core.BlockPos
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
+import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.skills.PathResult
 import org.mindcraftce.mindcraftUnleashed.client.skills.StopKind
 import org.mindcraftce.mindcraftUnleashed.client.tools.TypedTool
@@ -42,14 +43,27 @@ object GoToWaypointTool : TypedTool {
             )
         }
 
-        val wpNav = agent.navigation.goToWaypointOutcome(name)
-        when (wpNav.result) {
-            PathResult.SUCCESS -> return ToolResult.ok("Arrived at waypoint '$name'")
-            PathResult.FAILED, PathResult.NO_BARITONE -> {}
-            PathResult.CANCELLED -> return if (wpNav.cause?.kind == StopKind.HAZARD)
-                agent.navigation.failureResult(wpNav.result, "waypoint '$name'", wpNav.cause)
-                else ToolResult.ofPath(wpNav.result, "Navigation to waypoint '$name' cancelled")
-            else -> return legStatus(agent, name, place?.pos, wpNav.result)
+        val baritoneWp = agent.navigation.getWaypoints().find { it.name.equals(name, ignoreCase = true) }
+        if (baritoneWp != null) {
+            val wpNav = agent.navigation.goToWaypointOutcome(name)
+            val wpWorldPos = WorldPos(baritoneWp.location.x, baritoneWp.location.y, baritoneWp.location.z, here.dimension)
+            when (wpNav.result) {
+                PathResult.SUCCESS -> return ToolResult.ok("Arrived at waypoint '$name'")
+                PathResult.NO_BARITONE -> {}
+                PathResult.FAILED -> {
+                    val sameAsPlace = place != null &&
+                        place.pos.x == baritoneWp.location.x &&
+                        place.pos.y == baritoneWp.location.y &&
+                        place.pos.z == baritoneWp.location.z
+                    if (place == null || sameAsPlace) {
+                        return legStatus(agent, name, place?.pos ?: wpWorldPos, PathResult.FAILED)
+                    }
+                }
+                PathResult.CANCELLED -> return if (wpNav.cause?.kind == StopKind.HAZARD)
+                    agent.navigation.failureResult(wpNav.result, "waypoint '$name'", wpNav.cause)
+                    else ToolResult.ofPath(wpNav.result, "Navigation to waypoint '$name' cancelled")
+                else -> return legStatus(agent, name, place?.pos ?: wpWorldPos, wpNav.result)
+            }
         }
 
         val targetPos = place?.pos
@@ -58,8 +72,8 @@ object GoToWaypointTool : TypedTool {
         val blockPos = BlockPos(targetPos.x, targetPos.y, targetPos.z)
         val nav = agent.navigation.goToOutcome(blockPos)
         val navResult = nav.result
-        val player = agent.client.player ?: return ToolResult.failed("Not connected", ToolCodes.NOT_CONNECTED)
-        val dist = player.blockPosition().distManhattan(blockPos)
+        val dist = onMainThread { agent.client.player?.blockPosition()?.distManhattan(blockPos) }
+            ?: return ToolResult.failed("Not connected", ToolCodes.NOT_CONNECTED)
 
         return when (navResult) {
             PathResult.SUCCESS -> ToolResult.ok("Arrived at waypoint '$name' ${targetPos.shortText()}")

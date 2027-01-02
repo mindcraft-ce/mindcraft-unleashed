@@ -10,6 +10,7 @@ import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.inventory.Slot
 import net.minecraft.world.inventory.StonecutterMenu
 import org.mindcraftce.mindcraftUnleashed.client.awaitUntil
+import org.mindcraftce.mindcraftUnleashed.client.cleanup
 import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.world.idString
 
@@ -94,7 +95,7 @@ class MenuOps(private val client: Minecraft) {
             if (count >= src.count) pickup(menu, to)
             else repeat(count) { pickup(menu, to, right = true) }
         } finally {
-            dropCarried(menu, from)
+            cleanup { dropCarried(menu, from) }
         }
         val after = slots(menu)[to]
         return if (after.item == src.item) (after.count - dstBefore).coerceAtLeast(0) else 0
@@ -150,7 +151,7 @@ class MenuOps(private val client: Minecraft) {
                 if (move(menu, src.index, parking, want) == 0) return 0
                 quickMove(menu, parking)
             } else if (!toBlock && parking != null) {
-                return move(menu, src.index, parking, want)
+                move(menu, src.index, parking, want)
             } else {
                 quickMove(menu, src.index)
             }
@@ -186,8 +187,10 @@ class MenuOps(private val client: Minecraft) {
         for (id in 0 until limit.coerceAtMost(maxButtons)) {
             if (!clickButton(menu, id)) continue
             val shown = awaitUntil(BUTTON_SYNC_MS, 50) {
-                val s = menu.slots
-                outputs.any { s.getOrNull(it)?.item?.let { st -> !st.isEmpty && st.itemId == target } == true }
+                onMainThread {
+                    val s = menu.slots
+                    outputs.any { s.getOrNull(it)?.item?.let { st -> !st.isEmpty && st.itemId == target } == true }
+                }
             }
             if (shown) return id
         }
@@ -198,15 +201,17 @@ class MenuOps(private val client: Minecraft) {
         val start = slots(menu).getOrNull(slot) ?: return null
         val player = client.player
         val met = awaitUntil(timeoutMs, 100) {
-            if (player == null || player.containerMenu !== menu) return@awaitUntil true
-            val s = menu.slots.getOrNull(slot)?.item ?: return@awaitUntil false
-            when (condition) {
-                SlotCondition.FILLED -> !s.isEmpty
-                SlotCondition.EMPTY -> s.isEmpty
-                SlotCondition.CHANGE -> (if (s.isEmpty) null else s.itemId) != start.item || s.count != start.count
+            onMainThread {
+                if (player == null || player.containerMenu !== menu) return@onMainThread true
+                val s = menu.slots.getOrNull(slot)?.item ?: return@onMainThread false
+                when (condition) {
+                    SlotCondition.FILLED -> !s.isEmpty
+                    SlotCondition.EMPTY -> s.isEmpty
+                    SlotCondition.CHANGE -> (if (s.isEmpty) null else s.itemId) != start.item || s.count != start.count
+                }
             }
         }
-        if (!met || player?.containerMenu !== menu) return null
+        if (!met || onMainThread { player?.containerMenu !== menu }) return null
         return slots(menu).getOrNull(slot)
     }
 

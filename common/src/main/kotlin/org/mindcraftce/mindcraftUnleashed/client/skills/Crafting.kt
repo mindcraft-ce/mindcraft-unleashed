@@ -19,6 +19,7 @@ import net.minecraft.resources.Identifier
 import net.minecraft.core.BlockPos
 import kotlin.math.sqrt
 import org.mindcraftce.mindcraftUnleashed.core.fixed
+import org.mindcraftce.mindcraftUnleashed.client.cleanup
 import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.world.WorldReader
 import org.mindcraftce.mindcraftUnleashed.client.world.idString
@@ -55,7 +56,7 @@ class Crafting(
         val itemName = itemId.path
 
         // vanilla index knows every recipe locked or not, the book adds datapack/mod ones
-        if (!planner.hasRecipe(itemId) && findRecipeForItem(player, itemId) == null)
+        if (!planner.hasRecipe(itemId) && onMainThread { findRecipeForItem(player, itemId) } == null)
             return CraftResult(false, 0,
                 "'$itemName' has no crafting recipe. Get it by mining, smelting, or trading instead.")
 
@@ -83,13 +84,16 @@ class Crafting(
     private suspend fun craftDirect(itemId: Identifier, count: Int): CraftResult {
         val player = client.player ?: return CraftResult(false, 0, "Not connected")
         val itemName = itemId.path
-        val booked = findRecipeForItem(player, itemId)
+        val booked = onMainThread { findRecipeForItem(player, itemId) }
         val indexRecipe = planner.recipeFor(itemId)
         if (booked == null && indexRecipe == null)
             return CraftResult(false, 0, "No recipe found for '$itemName'")
 
         val needs3x3 = indexRecipe?.let { CraftGrid.needsTable(it) } ?: booked!!.needs3x3
         if (needs3x3) return craftOnTable(player, itemId, itemName, booked, indexRecipe, count)
+        onMainThread {
+            if (player.containerMenu !== player.inventoryMenu) player.closeContainer()
+        }
         // PlayerScreenHandler: 0 output, 1-4 grid, 5-8 armor, 9-35 main, 36-44 hotbar, 45 offhand
         return craftInGrid(player, player.inventoryMenu, gridSize = 2,
             invStart = 9, invEnd = 44, itemId, itemName, count, booked, indexRecipe)
@@ -108,12 +112,12 @@ class Crafting(
 
         for (collection in recipeBook.collections) for (entry in collection.recipes) {
             val display = entry.display()
-            val output = display.result().resolveForStacks(contextParams).firstOrNull { !it.isEmpty && it.itemId == targetItem } ?: continue
             val needs3x3 = when (display) {
                 is ShapedCraftingRecipeDisplay -> display.width() > 2 || display.height() > 2
                 is ShapelessCraftingRecipeDisplay -> display.ingredients().size > 4
-                else -> true
+                else -> continue // skip furnace, smoker, blast furnace, stonecutter, smithing recipes
             }
+            val output = display.result().resolveForStacks(contextParams).firstOrNull { !it.isEmpty && it.itemId == targetItem } ?: continue
             return FoundRecipe(entry, needs3x3, output.count)
         }
         return null
@@ -147,11 +151,15 @@ class Crafting(
         }
 
         // CraftingMenu: 0 output, 1-9 grid, 10-36 main, 37-45 hotbar
-        val result = craftInGrid(player, handler, gridSize = 3,
-            invStart = 10, invEnd = 45, itemId, itemName, count, booked, indexRecipe)
-
-        delay(50)
-        onMainThread { player.closeContainer() }
+        val result = try {
+            craftInGrid(player, handler, gridSize = 3,
+                invStart = 10, invEnd = 45, itemId, itemName, count, booked, indexRecipe)
+        } finally {
+            cleanup {
+                delay(50)
+                onMainThread { if (player.containerMenu === handler) player.closeContainer() }
+            }
+        }
         if (placedTable) cleanupTable(tablePos)
         return result
     }
@@ -170,38 +178,74 @@ class Crafting(
     ): CraftResult {
         val syncId = handler.containerId
         val gridEnd = gridSize * gridSize
-        val outputCount = booked?.outputCount ?: indexRecipe?.outputCount ?: 1
-        val craftsNeeded = (count + outputCount - 1) / outputCount
-        val cells = if (booked == null) indexRecipe?.let { CraftGrid.cells(it, gridSize) } else null
-        if (booked == null && cells == null)
+        val manualCells = indexRecipe?.let { CraftGrid.cells(it, gridSize) }
+        val bookedRecipe = booked?.takeIf { !it.needs3x3 || gridSize >= 3 }
+        if (bookedRecipe == null && manualCells == null)
             return CraftResult(false, 0, "No recipe found for '$itemName'")
+        val outputCount = bookedRecipe?.outputCount ?: indexRecipe?.outputCount ?: 1
+        val craftsNeeded = (count + outputCount - 1) / outputCount
 
         var totalCrafted = 0
-        for (round in 1..craftsNeeded) {
-            if (booked != null) {
-                onMainThread { client.gameMode?.handlePlaceRecipe(syncId, booked.entry.id(), false) }
-                delay(150)
-            } else if (!fillGridManually(syncId, player, handler, cells!!, invStart, invEnd)) {
-                clearGrid(syncId, player, 1, gridEnd)
-                if (totalCrafted == 0) return CraftResult(false, 0, missingMsg(itemName, itemId))
-                break
-            }
+        try {
+            clearGrid(syncId, player, 1, gridEnd)
+            for (round in 1..craftsNeeded) {
+                var placedByBook = false
+                if (bookedRecipe != null) {
+                    onMainThread { client.gameMode?.handlePlaceRecipe(syncId, bookedRecipe.entry.id(), false) }
+                    delay(150)
+                    val bookOut = onMainThread { handler.slots[0].item.copy() }
+                    placedByBook = !bookOut.isEmpty && bookOut.itemId == itemId
+                    if (!placedByBook && manualCells != null) {
+                        clearGrid(syncId, player, 1, gridEnd)
+                    }
+                }
+                if (!placedByBook) {
+                    if (manualCells == null || !fillGridManually(syncId, player, handler, manualCells, invStart, invEnd)) {
+                        clearGrid(syncId, player, 1, gridEnd)
+                        if (totalCrafted == 0) return CraftResult(false, 0, missingMsg(itemName, itemId))
+                        break
+                    }
+                }
 
-            val outputStack = onMainThread { handler.slots[0].item.copy() }
-            if (outputStack.isEmpty || outputStack.itemId != itemId) {
-                clearGrid(syncId, player, 1, gridEnd)
-                if (totalCrafted == 0) return CraftResult(false, 0, missingMsg(itemName, itemId))
-                break
-            }
+                val outputStack = onMainThread { handler.slots[0].item.copy() }
+                if (outputStack.isEmpty || outputStack.itemId != itemId) {
+                    clearGrid(syncId, player, 1, gridEnd)
+                    if (totalCrafted == 0) return CraftResult(false, 0, missingMsg(itemName, itemId))
+                    break
+                }
 
-            totalCrafted += outputStack.count
-            onMainThread { client.gameMode?.handleContainerInput(syncId, 0, 0, ContainerInput.QUICK_MOVE, player) }
-            delay(100)
-            // manual filling can leave leftovers in the grid, clear before the next round
-            if (booked == null) clearGrid(syncId, player, 1, gridEnd)
+                val heldBefore = onMainThread {
+                    (invStart..invEnd).sumOf { i ->
+                        val s = handler.slots.getOrNull(i)?.item
+                        if (s != null && !s.isEmpty && s.itemId == itemId) s.count else 0
+                    }
+                }
+                onMainThread { client.gameMode?.handleContainerInput(syncId, 0, 0, ContainerInput.QUICK_MOVE, player) }
+                delay(100)
+                val heldAfter = onMainThread {
+                    (invStart..invEnd).sumOf { i ->
+                        val s = handler.slots.getOrNull(i)?.item
+                        if (s != null && !s.isEmpty && s.itemId == itemId) s.count else 0
+                    }
+                }
+                val gained = (heldAfter - heldBefore).coerceAtLeast(0)
+                if (gained == 0) {
+                    clearGrid(syncId, player, 1, gridEnd)
+                    if (totalCrafted == 0) return CraftResult(false, 0, "Could not take crafted '$itemName' (inventory full?)")
+                    break
+                }
+                totalCrafted += gained
+                // manual filling can leave leftovers in the grid, clear before the next round
+                if (!placedByBook) clearGrid(syncId, player, 1, gridEnd)
+            }
+        } finally {
+            cleanup {
+                if (onMainThread { client.player === player && player.containerMenu === handler }) {
+                    clearGrid(syncId, player, 1, gridEnd)
+                }
+            }
         }
 
-        clearGrid(syncId, player, 1, gridEnd)
         return if (totalCrafted > 0) CraftResult(true, totalCrafted, "Crafted $totalCrafted $itemName")
         else CraftResult(false, 0, "Failed to craft '$itemName'")
     }
@@ -215,10 +259,13 @@ class Crafting(
         invEnd: Int
     ): Boolean {
         // counted down as cells get assigned so two cells never take the same last item
-        val working = HashMap<Identifier, Int>()
-        for (i in invStart..invEnd) {
-            val stack = handler.slots.getOrNull(i)?.item?.takeUnless { it.isEmpty } ?: continue
-            working.merge(stack.itemId, stack.count, Int::plus)
+        val working = onMainThread {
+            val map = HashMap<Identifier, Int>()
+            for (i in invStart..invEnd) {
+                val stack = handler.slots.getOrNull(i)?.item?.takeUnless { it.isEmpty } ?: continue
+                map.merge(stack.itemId, stack.count, Int::plus)
+            }
+            map
         }
         val assignment = ArrayList<Pair<Int, Identifier>>()
         for (cell in cells) {
@@ -230,26 +277,42 @@ class Crafting(
         // group by item so each stack gets picked up once and dealt one per cell
         val byItem = LinkedHashMap<Identifier, MutableList<Int>>()
         for ((slot, item) in assignment) byItem.getOrPut(item) { mutableListOf() }.add(slot)
-        for ((item, slots) in byItem) {
-            var idx = 0
-            while (idx < slots.size) {
-                val src = handler.findSlot(item, invStart..invEnd) ?: return false
-                onMainThread { client.gameMode?.handleContainerInput(syncId, src, 0, ContainerInput.PICKUP, player) }
-                delay(40)
-                // right-click (button 1) drops one item from the held stack into each cell
+        var lastSrc = -1
+        try {
+            for ((item, slots) in byItem) {
+                var idx = 0
                 while (idx < slots.size) {
-                    onMainThread { client.gameMode?.handleContainerInput(syncId, slots[idx], 1, ContainerInput.PICKUP, player) }
-                    delay(40)
-                    idx++
-                    if (onMainThread { player.containerMenu.carried.isEmpty }) break
-                }
-                if (onMainThread { !player.containerMenu.carried.isEmpty }) {
+                    val src = onMainThread { handler.findSlot(item, invStart..invEnd) } ?: return false
+                    lastSrc = src
                     onMainThread { client.gameMode?.handleContainerInput(syncId, src, 0, ContainerInput.PICKUP, player) }
                     delay(40)
+                    // right-click (button 1) drops one item from the held stack into each cell
+                    while (idx < slots.size) {
+                        onMainThread { client.gameMode?.handleContainerInput(syncId, slots[idx], 1, ContainerInput.PICKUP, player) }
+                        delay(40)
+                        idx++
+                        if (onMainThread { player.containerMenu.carried.isEmpty }) break
+                    }
+                    if (onMainThread { !player.containerMenu.carried.isEmpty }) {
+                        onMainThread { client.gameMode?.handleContainerInput(syncId, src, 0, ContainerInput.PICKUP, player) }
+                        delay(40)
+                    }
+                }
+            }
+            return true
+        } finally {
+            cleanup {
+                if (onMainThread { client.player === player && player.containerMenu === handler && !handler.carried.isEmpty }) {
+                    val putBack = if (lastSrc >= 0) lastSrc else onMainThread {
+                        (invStart..invEnd).firstOrNull { handler.slots.getOrNull(it)?.item?.isEmpty == true } ?: -1
+                    }
+                    if (putBack >= 0) {
+                        onMainThread { client.gameMode?.handleContainerInput(syncId, putBack, 0, ContainerInput.PICKUP, player) }
+                        delay(40)
+                    }
                 }
             }
         }
-        return true
     }
 
     private suspend fun cleanupTable(pos: BlockPos) {

@@ -16,7 +16,7 @@ object VanillaRecipes {
         tag.arr("values")?.mapNotNull { el -> if (el is JsonObject) el.str("id") else el.jsonPrimitive.contentOrNull }.orEmpty()
 
     class TagResolver(private val raw: Map<String, List<String>>) {
-        private val resolved = HashMap<String, List<String>>()
+        private val resolved = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 
         fun resolve(tag: String, seen: MutableSet<String> = mutableSetOf()): List<String> {
             val name = if (tag.contains(':')) tag else "minecraft:$tag"
@@ -26,7 +26,7 @@ object VanillaRecipes {
                 if (entry.startsWith("#")) resolve(entry.removePrefix("#"), seen)
                 else listOf(entry)
             }.distinct()
-            resolved[name] = items
+            resolved.putIfAbsent(name, items)
             return items
         }
     }
@@ -60,17 +60,27 @@ object VanillaRecipes {
                 for (row in pattern) {
                     for (col in 0 until width) {
                         val c = if (col < row.length) row[col] else ' '
-                        val accepted = if (c == ' ') null
-                            else key[c.toString()]?.let { parseIngredient(it, resolveTag) }
-                        cells.add(accepted)
-                        if (accepted != null) flat.add(accepted)
+                        if (c == ' ') {
+                            cells.add(null)
+                        } else {
+                            val accepted = key[c.toString()]?.let { parseIngredient(it, resolveTag) } ?: return null
+                            cells.add(accepted)
+                            flat.add(accepted)
+                        }
                     }
                 }
                 shaped = CraftPlanner.Shaped(width, height, cells)
                 flat
             }
-            "crafting_shapeless" ->
-                recipe.arr("ingredients")?.mapNotNull { parseIngredient(it, resolveTag) } ?: return null
+            "crafting_shapeless" -> {
+                val arr = recipe.arr("ingredients") ?: return null
+                val out = ArrayList<LinkedHashSet<Identifier>>(arr.size)
+                for (el in arr) {
+                    val accepted = parseIngredient(el, resolveTag) ?: return null
+                    out.add(accepted)
+                }
+                out
+            }
             else -> return null
         }
         if (slots.isEmpty()) return null

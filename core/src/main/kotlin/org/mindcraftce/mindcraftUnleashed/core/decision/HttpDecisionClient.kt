@@ -3,6 +3,7 @@ package org.mindcraftce.mindcraftUnleashed.core.decision
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.JsonObject
+import org.mindcraftce.mindcraftUnleashed.core.SharedHttp
 import org.mindcraftce.mindcraftUnleashed.core.config.DecisionConfig
 import org.mindcraftce.mindcraftUnleashed.core.llm.AndyAuth
 import org.mindcraftce.mindcraftUnleashed.core.llm.LlmCaller
@@ -49,7 +50,7 @@ class HttpDecisionClient(
     private val caller: LlmCaller = LlmCaller("decision"),
     private val dataLogAllowed: Boolean = false,
 ) : DecisionClient {
-    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(timeoutMs)).build()
+    private val http: HttpClient get() = SharedHttp.default
 
     private fun buildRequest(request: DecisionRequest, token: String): HttpRequest {
         val builder = HttpRequest.newBuilder(URI.create(url))

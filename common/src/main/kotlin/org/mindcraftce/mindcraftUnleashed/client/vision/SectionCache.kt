@@ -15,7 +15,13 @@ import org.mindcraftce.mindcraftUnleashed.core.vision.packSection
 // copies nearby chunk sections on main thread into immutable snapshots so the raycaster reads lock-free
 class SectionCache(private val client: Minecraft, private val blockPalette: BlockPalette) {
 
-    val sections = ConcurrentHashMap<Long, VisionSection>()
+    @Volatile
+    var sections = ConcurrentHashMap<Long, VisionSection>()
+        private set
+
+    fun clear() {
+        sections = ConcurrentHashMap()
+    }
 
     // sorted nearest-first so the per-tick budget refreshes sections closest to the camera
     private var offsets: Array<IntArray> = emptyArray()
@@ -30,7 +36,7 @@ class SectionCache(private val client: Minecraft, private val blockPalette: Bloc
 
         val dim = world.dimension().identifier().path
         if (dim != lastDimension) {
-            sections.clear()
+            sections = ConcurrentHashMap()
             lastDimension = dim
         }
         ensureOffsets((radiusBlocks + 15) / 16 + 1)

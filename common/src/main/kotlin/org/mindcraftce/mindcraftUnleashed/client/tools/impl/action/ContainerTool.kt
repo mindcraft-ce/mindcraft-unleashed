@@ -271,34 +271,39 @@ object ContainerTool : TypedTool {
             keep = keepOpen && result.status != ToolStatus.CANCELLED
             return result
         } finally {
-            val storageSlots = when (menu) {
-                is ChestMenu -> menu.rowCount * 9
-                is ShulkerBoxMenu -> 27
-                else -> 0
-            }
-            if (storageSlots > 0) {
-                val (contents, freeSlots, rawBlockType, dim) = onMainThread {
-                    val stacks = (0 until storageSlots).map { menu.slots[it].item }
-                    val counts = stacks.filter { !it.isEmpty }
-                        .groupingBy { it.itemId }.fold(0) { sum, stack -> sum + stack.count }
-                    val free = stacks.count { it.isEmpty }
-                    val bType = agent.client.level?.getBlockState(pos)?.block?.let { BuiltInRegistries.BLOCK.getKey(it).path } ?: "chest"
-                    Quad(counts, free, bType, agent.currentDimension())
+            try {
+                val storageSlots = when (menu) {
+                    is ChestMenu -> menu.rowCount * 9
+                    is ShulkerBoxMenu -> 27
+                    else -> 0
                 }
-                agent.containerMemory.record(
-                    pos = pos,
-                    counts = contents,
-                    dimension = dim,
-                    blockType = rawBlockType,
-                    ownership = ownership,
-                    label = label,
-                    freeSlots = freeSlots
-                )
-            }
-            if (keep) held = Held(pos, menu)
-            else {
-                held = null
-                cleanup { onMainThread { agent.client.player?.let { if (it.containerMenu === menu) it.closeContainer() } } }
+                if (storageSlots > 0) {
+                    cleanup {
+                        val (contents, freeSlots, rawBlockType, dim) = onMainThread {
+                            val stacks = (0 until storageSlots).map { menu.slots[it].item }
+                            val counts = stacks.filter { !it.isEmpty }
+                                .groupingBy { it.itemId }.fold(0) { sum, stack -> sum + stack.count }
+                            val free = stacks.count { it.isEmpty }
+                            val bType = agent.client.level?.getBlockState(pos)?.block?.let { BuiltInRegistries.BLOCK.getKey(it).path } ?: "chest"
+                            Quad(counts, free, bType, agent.currentDimension())
+                        }
+                        agent.containerMemory.record(
+                            pos = pos,
+                            counts = contents,
+                            dimension = dim,
+                            blockType = rawBlockType,
+                            ownership = ownership,
+                            label = label,
+                            freeSlots = freeSlots
+                        )
+                    }
+                }
+            } finally {
+                if (keep) held = Held(pos, menu)
+                else {
+                    held = null
+                    cleanup { onMainThread { agent.client.player?.let { if (it.containerMenu === menu) it.closeContainer() } } }
+                }
             }
         }
     }
@@ -314,9 +319,10 @@ object ContainerTool : TypedTool {
         return null
     }
 
-    private fun blockName(agent: Agent, pos: BlockPos): String =
+    private suspend fun blockName(agent: Agent, pos: BlockPos): String = onMainThread {
         agent.client.level?.getBlockState(pos)?.block?.let { BuiltInRegistries.BLOCK.getKey(it) }?.let { idString(it) }
             ?.let { if (':' in it) it else it.replace('_', ' ').replaceFirstChar { c -> c.uppercase() } } ?: "Block"
+    }
 
     private suspend fun summary(agent: Agent, menu: AbstractContainerMenu): String {
         val block = agent.menuOps.slots(menu).filter { it.block && !it.isEmpty }

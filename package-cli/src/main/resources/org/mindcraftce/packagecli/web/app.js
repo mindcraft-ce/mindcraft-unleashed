@@ -1007,7 +1007,7 @@ $("add-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const form = ev.target;
   const f = Object.fromEntries(new FormData(form));
-  const body = { name: f.name.trim(), loader: f.loader, memory: f.memory.trim() || "3G", server: f.server.trim(), apiBind: f.apiBind.trim(), offline: form.elements.offline.checked };
+  const body = { name: f.name.trim(), loader: f.loader, memory: f.memory.trim() || "1G", server: f.server.trim(), apiBind: f.apiBind.trim(), offline: form.elements.offline.checked };
   if (f.apiPort) body.apiPort = Number(f.apiPort);
   $("add-submit").disabled = true;
   const job = await startJob("POST", "bots", body, { quiet: true });

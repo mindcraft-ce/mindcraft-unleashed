@@ -28,8 +28,13 @@ class CraftPlanner(private val client: Minecraft) {
         data class Insufficient(val missing: Map<Identifier, Int>, val steps: List<CraftStep>) : Plan()
     }
 
-    // snapshot per planner, the book overlay grows as recipes unlock
-    private val index: Map<Identifier, Recipe> by lazy { RecipeIndex.index() + bookIndex().orEmpty() }
+    // canonical vanilla/datapack RecipeIndex takes precedence; recipe book fills in mod/custom entries absent from index
+    private val index: Map<Identifier, Recipe>
+        get() {
+            val base = RecipeIndex.index()
+            val extra = bookIndex()
+            return if (extra.isNullOrEmpty()) base else extra + base
+        }
 
     val acquisition: AcquisitionContext by lazy {
         AcquisitionContext(RecipeView.of(index, RecipeIndex.data()), { BuiltInRegistries.BLOCK.containsKey(it) })
@@ -69,6 +74,7 @@ class CraftPlanner(private val client: Minecraft) {
     private fun currentCounts(): Map<Identifier, Int> = client.player?.let { InventorySnapshot.take(it) }.orEmpty()
 
     private fun bookIndex(): Map<Identifier, Recipe>? {
+        if (!client.isSameThread) return null
         val player = client.player ?: return null
         val world = client.level ?: return null
         val params = SlotDisplayContext.fromLevel(world)

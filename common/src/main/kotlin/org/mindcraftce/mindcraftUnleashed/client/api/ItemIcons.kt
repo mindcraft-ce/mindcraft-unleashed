@@ -8,14 +8,20 @@ import net.minecraft.resources.Identifier
 import org.slf4j.LoggerFactory
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Collections
 import javax.imageio.ImageIO
 
 object ItemIcons {
     private val logger = LoggerFactory.getLogger("MindcraftIcons")
+    private const val MAX_CACHE_ENTRIES = 256
 
-    // empty array = cached miss, ConcurrentHashMap doesn't allow null
-    private val cache = ConcurrentHashMap<String, ByteArray>()
+    // bounded LRU cache; empty array = cached miss
+    private val cache: MutableMap<String, ByteArray> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, ByteArray>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean =
+                size > MAX_CACHE_ENTRIES
+        }
+    )
     private val MISS = ByteArray(0)
 
     private val PRIORITY = listOf(

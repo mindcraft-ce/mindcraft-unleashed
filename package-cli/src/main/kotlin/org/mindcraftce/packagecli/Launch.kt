@@ -1,6 +1,7 @@
 package org.mindcraftce.packagecli
 
 import kotlinx.serialization.json.jsonObject
+import org.mindcraftce.headlessmc.Platform
 import org.mindcraftce.headlessmc.sha256
 import java.nio.file.Files
 import java.nio.file.Path
@@ -62,6 +63,9 @@ class Launch(val command: List<String>, val env: Map<String, String>, val api: B
             val env = mapOf(
                 "MINDCRAFT_LIBRARY" to layout.library.toString(),
                 AndyOAuth.ENV_AUTH_FILE to layout.andyAuthFile.toString(),
+                // cap glibc malloc arenas and trim unused heap so headless JVMs don't hold extra 64 MB native arenas
+                "MALLOC_ARENA_MAX" to "1",
+                "MALLOC_TRIM_THRESHOLD_" to "131072",
             ) + vars + loopbackHost(vars) + hmc.botEnv(bot)
             return Launch(hmc.command(*hmcArgs(meta.name, meta.offline).toTypedArray()), env, api, warnings)
         }
@@ -130,16 +134,20 @@ class Launch(val command: List<String>, val env: Map<String, String>, val api: B
             record.writeText(wanted.keys.sorted().joinToString("\n", postfix = "\n"))
         }
 
-        // scales the initial heap so small -Xmx never fails with Xms > Xmx under zgc
+        // keep initial heap small and let G1GC + native trim reclaim unused memory so long-running bots stay flat in RSS
         fun vmArgs(memory: String): String {
             val mb = memoryMb(memory)
             val xms = when {
-                mb == null -> "512M"
-                mb <= 256 -> "${mb}M"
-                mb <= 1024 -> "256M"
-                else -> "512M"
+                mb == null -> "32M"
+                mb < 32 -> "${mb}M"
+                else -> "32M"
             }
-            return "-Xms$xms -Xmx$memory -XX:+UseCompactObjectHeaders -XX:+UseStringDeduplication -XX:+UseZGC"
+            val trim = if (Platform.current().os == "linux") " -XX:TrimNativeHeapInterval=30000" else ""
+            return if (mb != null && mb > 2048) {
+                "-Xms$xms -Xmx$memory -XX:+UseG1GC -XX:-ShrinkHeapInSteps -XX:InitiatingHeapOccupancyPercent=30 -XX:G1PeriodicGCInterval=15000 -XX:G1PeriodicGCSystemLoadThreshold=0 -XX:G1ReservePercent=5 -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1 -XX:+UseCompactObjectHeaders -XX:+UseStringDeduplication -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:SoftRefLRUPolicyMSPerMB=0 -XX:ReservedCodeCacheSize=96M -XX:CICompilerCount=2$trim -Dmindcraft.headless=true"
+            } else {
+                "-Xms$xms -Xmx$memory -XX:+UseG1GC -XX:G1HeapRegionSize=1M -XX:MaxNewSize=24M -XX:-ShrinkHeapInSteps -XX:InitiatingHeapOccupancyPercent=20 -XX:G1PeriodicGCInterval=15000 -XX:G1PeriodicGCSystemLoadThreshold=0 -XX:G1ReservePercent=5 -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1 -XX:+UseCompactObjectHeaders -XX:+UseStringDeduplication -XX:MinHeapFreeRatio=5 -XX:MaxHeapFreeRatio=15 -XX:SoftRefLRUPolicyMSPerMB=0 -XX:ReservedCodeCacheSize=96M -XX:CICompilerCount=2$trim -Dmindcraft.headless=true"
+            }
         }
 
         fun memoryMb(m: String): Int? {

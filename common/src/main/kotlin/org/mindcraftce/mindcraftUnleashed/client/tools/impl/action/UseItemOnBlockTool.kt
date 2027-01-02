@@ -7,6 +7,7 @@ import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.Identifier
 import net.minecraft.world.item.BucketItem
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.block.AbstractCauldronBlock
 import net.minecraft.world.level.block.BucketPickup
 import net.minecraft.world.level.block.state.BlockState
@@ -74,8 +75,8 @@ object UseItemOnBlockTool : TypedTool {
         val isEmptyBucket = resolvedItem === Items.BUCKET
         val isWaterBucket = resolvedItem === Items.WATER_BUCKET
 
-        if (!agent.inventoryOps.equip(itemId)) {
-            val emptyHint = if (isBucket && !isEmptyBucket && agent.inventoryOps.countItem(EMPTY_BUCKET_ID) > 0)
+        if (onMainThread { agent.inventoryOps.findItem(itemId) } == null) {
+            val emptyHint = if (isBucket && !isEmptyBucket && onMainThread { agent.inventoryOps.countItem(EMPTY_BUCKET_ID) } > 0)
                 " (you only have an empty 'bucket'; fill it from a fluid source first, or call obtain(\"$itemName\"))"
             else ""
             return ToolResult.failed("No '$itemName' in inventory$emptyHint", ToolCodes.MISSING_ITEM)
@@ -88,8 +89,12 @@ object UseItemOnBlockTool : TypedTool {
         } else {
             agent.navigation.goNearOutcome(pos, 2)
         }
-        if (nav.result == PathResult.CANCELLED && nav.cause?.kind == StopKind.HAZARD) {
-            return ToolResult.cancelled("Stopped before using $itemName at ($x, $y, $z): ${nav.cause.detail}. Move away from the hazard first.")
+        if (nav.result == PathResult.CANCELLED) {
+            return if (nav.cause?.kind == StopKind.HAZARD) {
+                ToolResult.cancelled("Stopped before using $itemName at ($x, $y, $z): ${nav.cause.detail}. Move away from the hazard first.")
+            } else {
+                ToolResult.cancelled("Navigation to ($x, $y, $z) was cancelled before using $itemName")
+            }
         }
 
         val world = agent.client.level ?: return ToolResult.failed("Not connected", ToolCodes.NOT_CONNECTED)
@@ -107,11 +112,12 @@ object UseItemOnBlockTool : TypedTool {
                 besideState = besideState,
                 posIsAir = posState.isAir,
                 posIsFluid = !posState.fluidState.isEmpty,
+                posIsFluidSource = posState.fluidState.isSource,
                 posIsLava = Hazards.isLava(world, pos),
                 posCanScoop = !posState.fluidState.isEmpty || posState.block is BucketPickup ||
                     posState.block is AbstractCauldronBlock || posState.hasBlockEntity(),
                 lavaNearby = lavaNearby,
-                heldBefore = if (player.mainHandItem.isEmpty) null else player.mainHandItem.itemId,
+                heldBefore = itemId,
                 emptyBefore = agent.inventoryOps.countItem(EMPTY_BUCKET_ID),
                 waterBefore = agent.inventoryOps.countItem(WATER_BUCKET_ID),
                 lavaBefore = agent.inventoryOps.countItem(LAVA_BUCKET_ID),
@@ -121,66 +127,94 @@ object UseItemOnBlockTool : TypedTool {
         if (isBucket) {
             bucketPreCheck(itemName, pos, pre.posDesc, isEmptyBucket, isWaterBucket, pre.posIsAir, pre.posIsFluid, pre.posIsLava, pre.posCanScoop)
                 ?.let { return ToolResult.failed(it, ToolCodes.BAD_ARGS) }
-        }
-
-        // buckets use Item.use() eye raycast instead of useOn, except cauldrons/block entities
-        val ok = if (isBucket && pre.posState.block !is AbstractCauldronBlock && !pre.posState.hasBlockEntity()) {
-            // aim near fluid top (0.74) so the rim doesn't clip the ray
-            val aim = if (isEmptyBucket && pre.posIsFluid) Vec3(pos.x + 0.5, pos.y + 0.74, pos.z + 0.5)
-            else Vec3.atCenterOf(pos).relative(face, 0.5)
-            agent.blockInteraction.useHeldItemLookingAt(aim)
-        } else {
-            agent.blockInteraction.interact(pos, args.boolArg("sneak"), face)
-        }
-        if (!ok) return ToolResult.failed("Could not reach ($x, $y, $z) to use $itemName", ToolCodes.UNREACHABLE)
-
-        awaitUntil(600, 50) {
-            world.getBlockState(pos) !== pre.posState ||
-                world.getBlockState(beside) !== pre.besideState ||
-                (isBucket && bucketInventoryChanged(agent, player, pre))
-        }
-        val after = onMainThread {
-            val heldAfter = if (player.mainHandItem.isEmpty) null else player.mainHandItem.itemId
-            val changed = bucketInventoryChanged(agent, player, pre)
-            val acquired = when {
-                agent.inventoryOps.countItem(WATER_BUCKET_ID) > pre.waterBefore -> "water_bucket"
-                agent.inventoryOps.countItem(LAVA_BUCKET_ID) > pre.lavaBefore -> "lava_bucket"
-                heldAfter != null -> idString(heldAfter)
-                else -> "empty hand"
+            if (isEmptyBucket && pre.posIsFluid && !pre.posIsFluidSource) {
+                return formatBucketOutcome(
+                    itemName = itemName,
+                    pos = pos,
+                    beside = beside,
+                    face = face,
+                    isEmptyBucket = true,
+                    isWaterBucket = false,
+                    beforePos = pre.posDesc,
+                    beforeBeside = pre.besideDesc,
+                    afterPos = pre.posDesc,
+                    afterBeside = pre.besideDesc,
+                    heldChanged = false,
+                    heldAfterName = itemName,
+                    lavaNearby = pre.lavaNearby,
+                )
             }
-            PostUse(
-                posDesc = BlockStates.read(world, pos).describe(),
-                besideDesc = BlockStates.read(world, beside).describe(),
-                bucketChanged = changed,
-                acquiredLabel = acquired,
-            )
         }
 
-        if (isBucket) {
-            return formatBucketOutcome(
-                itemName = itemName,
-                pos = pos,
-                beside = beside,
-                face = face,
-                isEmptyBucket = isEmptyBucket,
-                isWaterBucket = isWaterBucket,
-                beforePos = pre.posDesc,
-                beforeBeside = pre.besideDesc,
-                afterPos = after.posDesc,
-                afterBeside = after.besideDesc,
-                heldChanged = after.bucketChanged,
-                heldAfterName = after.acquiredLabel,
-                lavaNearby = pre.lavaNearby,
+        val outcome = agent.inventoryOps.withTemporaryItem(itemId) {
+            // buckets use Item.use() eye raycast instead of useOn, except cauldrons/block entities
+            val ok = if (isBucket && pre.posState.block !is AbstractCauldronBlock && !pre.posState.hasBlockEntity()) {
+                // aim near fluid top (0.74) so the rim doesn't clip the ray
+                val aim = if (isEmptyBucket && pre.posIsFluid) Vec3(pos.x + 0.5, pos.y + 0.74, pos.z + 0.5)
+                else Vec3.atCenterOf(pos).relative(face, 0.5)
+                val fluidMode = if (isEmptyBucket) ClipContext.Fluid.SOURCE_ONLY else ClipContext.Fluid.NONE
+                agent.blockInteraction.useBucketAt(itemId, aim, fluidMode) { hit ->
+                    if (isEmptyBucket) hit.blockPos == pos else hit.blockPos == pos && hit.direction == face
+                }
+            } else {
+                agent.blockInteraction.interact(pos, args.boolArg("sneak"), face)
+            }
+            if (!ok) return@withTemporaryItem ToolResult.failed(
+                "Could not reach ($x, $y, $z) (or line of sight to its ${face.serializedName} face was blocked) to use $itemName",
+                ToolCodes.UNREACHABLE
             )
-        }
 
-        val used = "Used $itemName on the ${face.serializedName} face of the block at ($x, $y, $z)"
-        return ToolResult.ok(when {
-            after.posDesc != pre.posDesc -> "$used; it is now ${after.posDesc} (was ${pre.posDesc})"
-            after.besideDesc != pre.besideDesc -> "$used; the ${face.serializedName} neighbor (${beside.x}, ${beside.y}, ${beside.z}) is now ${after.besideDesc} (was ${pre.besideDesc})"
-            else -> "$used; its block state did not change (a part added to a cable or a machine's contents would not show " +
-                "there; check with blockInfo or by opening it)"
-        })
+            awaitUntil(600, 50) {
+                onMainThread {
+                    world.getBlockState(pos) !== pre.posState ||
+                        world.getBlockState(beside) !== pre.besideState ||
+                        (isBucket && bucketInventoryChanged(agent, player, pre))
+                }
+            }
+            val after = onMainThread {
+                val heldAfter = if (player.mainHandItem.isEmpty) null else player.mainHandItem.itemId
+                val changed = bucketInventoryChanged(agent, player, pre)
+                val acquired = when {
+                    agent.inventoryOps.countItem(WATER_BUCKET_ID) > pre.waterBefore -> "water_bucket"
+                    agent.inventoryOps.countItem(LAVA_BUCKET_ID) > pre.lavaBefore -> "lava_bucket"
+                    heldAfter != null -> idString(heldAfter)
+                    else -> "empty hand"
+                }
+                PostUse(
+                    posDesc = BlockStates.read(world, pos).describe(),
+                    besideDesc = BlockStates.read(world, beside).describe(),
+                    bucketChanged = changed,
+                    acquiredLabel = acquired,
+                )
+            }
+
+            if (isBucket) {
+                return@withTemporaryItem formatBucketOutcome(
+                    itemName = itemName,
+                    pos = pos,
+                    beside = beside,
+                    face = face,
+                    isEmptyBucket = isEmptyBucket,
+                    isWaterBucket = isWaterBucket,
+                    beforePos = pre.posDesc,
+                    beforeBeside = pre.besideDesc,
+                    afterPos = after.posDesc,
+                    afterBeside = after.besideDesc,
+                    heldChanged = after.bucketChanged,
+                    heldAfterName = after.acquiredLabel,
+                    lavaNearby = pre.lavaNearby,
+                )
+            }
+
+            val used = "Used $itemName on the ${face.serializedName} face of the block at ($x, $y, $z)"
+            ToolResult.ok(when {
+                after.posDesc != pre.posDesc -> "$used; it is now ${after.posDesc} (was ${pre.posDesc})"
+                after.besideDesc != pre.besideDesc -> "$used; the ${face.serializedName} neighbor (${beside.x}, ${beside.y}, ${beside.z}) is now ${after.besideDesc} (was ${pre.besideDesc})"
+                else -> "$used; its block state did not change (a part added to a cable or a machine's contents would not show " +
+                    "there; check with blockInfo or by opening it)"
+            })
+        }
+        return outcome ?: ToolResult.failed("No '$itemName' in inventory", ToolCodes.MISSING_ITEM)
     }
 
     internal fun bucketPreCheck(
@@ -269,6 +303,7 @@ object UseItemOnBlockTool : TypedTool {
         val besideState: BlockState,
         val posIsAir: Boolean,
         val posIsFluid: Boolean,
+        val posIsFluidSource: Boolean,
         val posIsLava: Boolean,
         val posCanScoop: Boolean,
         val lavaNearby: Boolean,

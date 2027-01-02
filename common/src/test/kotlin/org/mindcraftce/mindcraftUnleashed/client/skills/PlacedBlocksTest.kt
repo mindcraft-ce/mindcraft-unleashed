@@ -25,10 +25,14 @@ class PlacedBlocksTest {
     @Test
     fun matchesPlacedBlockEntityTypeWithinEntityRadius() {
         val placed = PlacedBlocks(entityRadius = 24)
-        placed.record(BlockPos(0, 64, 0), turtle, hasBlockEntity = true)
+        val pos = BlockPos(0, 64, 0)
+        placed.record(pos, turtle, hasBlockEntity = true)
         assertTrue(placed.isOwn(BlockPos(9, 66, -5), turtle, true))
         assertFalse(placed.isOwn(BlockPos(30, 64, 0), turtle, true))
         assertFalse(placed.isOwn(BlockPos(3, 64, 0), chest, true))
+
+        placed.forget(pos)
+        assertFalse(placed.isOwn(BlockPos(9, 66, -5), turtle, true))
     }
 
     @Test

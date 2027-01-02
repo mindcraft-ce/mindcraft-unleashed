@@ -1,5 +1,6 @@
 package org.mindcraftce.mindcraftUnleashed.client.agent.modes
 
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
@@ -7,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
+import org.mindcraftce.mindcraftUnleashed.client.agent.CANCEL_GRACE_MS
 import org.mindcraftce.mindcraftUnleashed.core.api.BrainEventBus
 import java.util.concurrent.ConcurrentHashMap
 
@@ -30,7 +32,8 @@ class ModeRunner(private val agent: Agent) {
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val lastTriggeredMs = mutableMapOf<String, Long>()
 
-    val isRunning: Boolean get() = activeJobs.values.any { it.isActive }
+    val isRunning: Boolean get() = activeJobs.values.any { !it.isCompleted }
+    val isEscaping: Boolean get() = modes.any { it.isEscaping && activeJobs[it.name]?.let { j -> !j.isCompleted } == true }
 
     init {
         modes.add(WaterSafetyMode())
@@ -55,7 +58,7 @@ class ModeRunner(private val agent: Agent) {
             if (!mode.urgent || !mode.isEnabled(agent.config.behavior)) continue
             if (invulnerableMode && mode.survivalOnly) continue
             if (busy && !mode.runsWhileBusy) continue
-            if (activeJobs[mode.name]?.isActive == true) continue
+            if (activeJobs[mode.name]?.let { !it.isCompleted } == true) continue
             if (now - (lastTriggeredMs[mode.name] ?: 0L) < cooldownFor(mode)) continue
             if (!ModeArbitration.canStart(index, mode.exclusive, activeExclusive)) continue
             if (mode.isUrgentCondition(agent)) {
@@ -70,7 +73,7 @@ class ModeRunner(private val agent: Agent) {
             if (!mode.isEnabled(agent.config.behavior)) continue
             if (invulnerableMode && mode.survivalOnly) continue
             if (busy && !mode.runsWhileBusy) continue
-            if (activeJobs[mode.name]?.isActive == true) continue
+            if (activeJobs[mode.name]?.let { !it.isCompleted } == true) continue
             if (now - (lastTriggeredMs[mode.name] ?: 0L) < cooldownFor(mode)) continue
             if (!ModeArbitration.canStart(index, mode.exclusive, activeExclusive)) continue
             if (mode.shouldTrigger(agent)) {
@@ -81,9 +84,15 @@ class ModeRunner(private val agent: Agent) {
     }
 
     suspend fun awaitSafetyIdle(timeoutMs: Long = 12_000L) {
-        val escaping = modes.filter { it.isEscaping }.mapNotNull { activeJobs[it.name] }.filter { it.isActive }
+        val escaping = modes.filter { it.isEscaping }.mapNotNull { activeJobs[it.name] }.filter { !it.isCompleted }
         if (escaping.isEmpty()) return
         withTimeoutOrNull(timeoutMs) { escaping.forEach { it.join() } }
+    }
+
+    suspend fun cancelSelfDefenseAndAwait(timeoutMs: Long = CANCEL_GRACE_MS) {
+        val job = activeJobs["selfDefense"]?.takeIf { !it.isCompleted } ?: return
+        job.cancel()
+        withTimeoutOrNull(timeoutMs) { job.join() }
     }
 
     fun reset() {
@@ -93,16 +102,26 @@ class ModeRunner(private val agent: Agent) {
         lastTriggeredMs.clear()
     }
 
+    fun shutdown() {
+        reset()
+        scope.cancel()
+    }
+
     private fun activeExclusivePriorities(): List<Int> =
-        modes.indices.filter { i -> modes[i].exclusive && activeJobs[modes[i].name]?.isActive == true }
+        modes.indices.filter { i -> modes[i].exclusive && activeJobs[modes[i].name]?.let { !it.isCompleted } == true }
 
     private fun trigger(index: Int, mode: Mode, now: Long, activeExclusive: List<Int>) {
-        for (lower in ModeArbitration.toPreempt(index, mode.exclusive, activeExclusive)) {
-            activeJobs[modes[lower].name]?.cancel()
-        }
+        val preempted = ModeArbitration.toPreempt(index, mode.exclusive, activeExclusive)
+            .mapNotNull { lower -> activeJobs[modes[lower].name]?.takeIf { !it.isCompleted } }
+        preempted.forEach { it.cancel() }
         lastTriggeredMs[mode.name] = now
         BrainEventBus.emit("mode_triggered", mapOf("mode_name" to mode.name))
-        activeJobs[mode.name] = scope.launch { mode.execute(agent) }
+        activeJobs[mode.name] = scope.launch {
+            if (preempted.isNotEmpty()) {
+                withTimeoutOrNull(CANCEL_GRACE_MS) { preempted.forEach { it.join() } }
+            }
+            mode.execute(agent)
+        }
     }
 
     private fun cooldownFor(mode: Mode): Long =

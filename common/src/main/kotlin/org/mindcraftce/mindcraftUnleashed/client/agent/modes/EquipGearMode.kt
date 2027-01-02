@@ -4,6 +4,7 @@ import net.minecraft.resources.Identifier
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.level.Level
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
+import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.client.skills.itemId
 import org.mindcraftce.mindcraftUnleashed.client.skills.nonEmptyStacks
 import org.mindcraftce.mindcraftUnleashed.core.config.BehaviorConfig
@@ -12,6 +13,7 @@ class EquipGearMode : Mode {
     override val name = "equipGear"
     override fun isEnabled(behavior: BehaviorConfig) = behavior.equipGear
     override val runsWhileBusy = true
+    override val exclusive = true
     override val survivalOnly = true
     override val cooldownMs = 15_000L
 
@@ -58,13 +60,16 @@ class EquipGearMode : Mode {
     }
 
     override suspend fun execute(agent: Agent) {
-        val player = agent.client.player ?: return
-        if (player.containerMenu !== player.inventoryMenu) return
+        val (upgrades, offhand) = onMainThread {
+            val player = agent.client.player ?: return@onMainThread null
+            if (player.containerMenu !== player.inventoryMenu) return@onMainThread null
+            armorUpgrades(agent) to desiredOffhand(agent)
+        } ?: return
 
-        for ((slot, itemId) in armorUpgrades(agent)) {
-            agent.inventoryOps.equipToSlot(itemId, slot)
+        for ((slot, itemId) in upgrades) {
+            agent.inventoryOps.equipToSlot(itemId, slot, requireInventoryMenu = true)
         }
-        desiredOffhand(agent)?.let { agent.inventoryOps.equipToOffhand(it) }
+        offhand?.let { agent.inventoryOps.equipToOffhand(it, requireInventoryMenu = true) }
     }
 
     private fun armorUpgrades(agent: Agent): List<Pair<EquipmentSlot, Identifier>> {

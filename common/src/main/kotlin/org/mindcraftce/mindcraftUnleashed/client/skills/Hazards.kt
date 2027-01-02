@@ -37,9 +37,18 @@ object Hazards {
         return n
     }
 
-    fun unsafeStep(cell: BlockPos, lava: (BlockPos) -> Boolean, solid: (BlockPos) -> Boolean): Boolean =
-        lava(cell) || lava(cell.above()) || lava(cell.below()) ||
-            (!solid(cell.below()) && dropBelow(cell, solid) > SAFE_DROP)
+    fun unsafeStep(cell: BlockPos, lava: (BlockPos) -> Boolean, solid: (BlockPos) -> Boolean): Boolean {
+        if (lava(cell) || lava(cell.above()) || lava(cell.below())) return true
+        if (solid(cell.below())) return false
+        var p = cell.below()
+        var drop = 0
+        while (drop <= SAFE_DROP && !solid(p)) {
+            if (lava(p)) return true
+            drop++
+            p = p.below()
+        }
+        return drop > SAFE_DROP || lava(p)
+    }
 
     fun isLava(level: Level, pos: BlockPos): Boolean = level.getBlockState(pos).`is`(Blocks.LAVA)
 

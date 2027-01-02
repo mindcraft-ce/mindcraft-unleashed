@@ -136,6 +136,8 @@ class NightSafetyMode : Mode {
         }
         val ctx = readContext(agent) ?: return false
         if (!NightSchedule.isDangerousTime(ctx.timeOfDay, ctx.isThundering)) {
+            // daytime thunderstorm clearing before dusk must not suppress that evening's dusk alert
+            if (!NightSchedule.isNight(ctx.timeOfDay)) raisedDay = null
             reflexPending = false
             deferredSince = 0L
             return false
@@ -188,7 +190,18 @@ class NightSafetyMode : Mode {
         if (!reflexPending) return
         if (NightSchedule.canStayOut(ctx)) return
         reflexPending = false
-        reflex(agent)
+        try {
+            reflex(agent)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // if preempted mid-shelter/sleep (e.g. AutoEat or combat), stay armed for the rest of the night
+            reflexPending = true
+            throw e
+        }
+        val stillExposed = onMainThread {
+            val after = readContext(agent) ?: return@onMainThread false
+            NightSchedule.needsNightSafety(after) && !NightSchedule.canStayOut(after)
+        }
+        if (stillExposed) reflexPending = true
     }
 
     private suspend fun reflex(agent: Agent) {
@@ -197,13 +210,13 @@ class NightSafetyMode : Mode {
         if (!NightSchedule.needsNightSafety(ctx) || NightSchedule.canStayOut(ctx)) return
 
         // get away from hostiles first, ShelterTool refuses with one inside 5 blocks
-        if (ShelterTool.nearestHostile(agent) != null) {
+        if (onMainThread { ShelterTool.nearestHostile(agent) != null }) {
             val threats = onMainThread {
                 agent.client.level?.entitiesForRendering()?.filterIsInstance<Monster>()
                     ?.filter { it.isAlive && !it.isDeadOrDying && it.distanceTo(player) <= 12f }.orEmpty()
             }
             if (threats.isNotEmpty()) agent.combat.fleeFrom(threats, 14)
-            if (ShelterTool.nearestHostile(agent) != null) {
+            if (onMainThread { ShelterTool.nearestHostile(agent) != null }) {
                 reflexPending = true
                 return
             }

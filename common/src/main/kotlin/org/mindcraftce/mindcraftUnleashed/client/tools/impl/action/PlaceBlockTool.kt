@@ -11,6 +11,7 @@ import net.minecraft.world.item.BlockItem
 import net.minecraft.world.item.BucketItem
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
 import org.mindcraftce.mindcraftUnleashed.client.agent.MemoryBank
+import org.mindcraftce.mindcraftUnleashed.client.onMainThread
 import org.mindcraftce.mindcraftUnleashed.core.agent.ContainerOwnership
 import org.mindcraftce.mindcraftUnleashed.core.agent.PlaceCategory
 import org.mindcraftce.mindcraftUnleashed.core.agent.WorldPos
@@ -61,17 +62,19 @@ object PlaceBlockTool : TypedTool {
 
         if (coords != null) {
             val pos = BlockPos(coords.first, coords.second, coords.third)
-            if (PlacementCells.overlapsAny(pos, listOf(player.boundingBox))) {
-                val feet = player.blockPosition()
+            val overlapFeet = onMainThread {
+                if (PlacementCells.overlapsAny(pos, listOf(player.boundingBox))) player.blockPosition() else null
+            }
+            if (overlapFeet != null) {
                 return ToolResult.failed("Can't place $blockName at (${pos.x}, ${pos.y}, ${pos.z}): that is where you are standing " +
-                    "(your feet are at (${feet.x}, ${feet.y}, ${feet.z}), your head one above). Pick a cell beside you, " +
+                    "(your feet are at (${overlapFeet.x}, ${overlapFeet.y}, ${overlapFeet.z}), your head one above). Pick a cell beside you, " +
                     "or omit x, y and z to place it in the nearest free spot.", ToolCodes.BAD_ARGS)
             }
         }
 
         if (!args.boolArg("force")) StationPlacementGuard.check(agent, blockId)?.let { return ToolResult.failed(it, ToolCodes.STATION_EXISTS) }
 
-        if (!agent.inventoryOps.equip(blockId)) {
+        if (onMainThread { agent.inventoryOps.findItem(blockId) } == null) {
             return ToolResult.failed("No '$blockName' in inventory to place. Check your items or craft/obtain it first.", ToolCodes.MISSING_ITEM)
         }
 
@@ -87,11 +90,15 @@ object PlaceBlockTool : TypedTool {
         val pos = BlockPos(x, y, z)
 
         val nav = agent.navigation.goNearOutcome(pos, 2)
-        if (nav.result == PathResult.CANCELLED && nav.cause?.kind == StopKind.HAZARD) {
-            return ToolResult.cancelled("Could not place $blockName at ($x, $y, $z): ${nav.cause.detail}. Move away from the hazard first.")
+        if (nav.result == PathResult.CANCELLED) {
+            return if (nav.cause?.kind == StopKind.HAZARD) {
+                ToolResult.cancelled("Could not place $blockName at ($x, $y, $z): ${nav.cause.detail}. Move away from the hazard first.")
+            } else {
+                ToolResult.cancelled("Navigation to ($x, $y, $z) was cancelled before placing $blockName")
+            }
         }
         val navResult = nav.result
-        val pp = player.blockPosition()
+        val pp = onMainThread { player.blockPosition() }
         val manhattan = pp.distManhattan(pos)
         val dist = sqrt(pp.distSqr(pos))
         val reason = if (manhattan > REACH) when (navResult) {
@@ -122,9 +129,9 @@ object PlaceBlockTool : TypedTool {
         val isStation = StationPlacementGuard.isStation(blockId)
 
         // clear what's in the target, a station can still use a neighbor if it won't clear
-        val occupant = world.getBlockState(pos)
+        val (occupant, isOwn) = onMainThread { world.getBlockState(pos) to agent.blockInteraction.isOwnBlock(pos) }
         if (!occupant.isAir) {
-            if (!args.boolArg("breakPlaced") && agent.blockInteraction.isOwnBlock(pos))
+            if (!args.boolArg("breakPlaced") && isOwn)
                 return ToolResult.failed(PlacedBlocks.refusal("the target ($x, $y, $z) holds ${occupant.block.name.string}, which was"), ToolCodes.OWN_BUILD)
             val broken = agent.blockInteraction.dig(pos)
             if (!broken && !isStation) {
@@ -135,41 +142,47 @@ object PlaceBlockTool : TypedTool {
         }
 
         if (isStation) {
-            val landed = agent.blockInteraction.placeWithNeighbourFallback(pos)
-            return when {
-                landed == null -> ToolResult.failed(
-                    "Couldn't place $blockName at or next to ($x, $y, $z): placing does not work here. " +
-                        "The spot and its neighbors are all blocked, unsupported, or open air. " +
-                        "Move onto clear, solid ground and try again.", ToolCodes.PLACE_FAILED)
-                landed == pos -> {
-                    rememberPlacement(agent, blockId, pos)
-                    ToolResult.ok("Placed $blockName at ($x, $y, $z)")
-                }
-                else -> {
-                    rememberPlacement(agent, blockId, landed)
-                    ToolResult.ok("Couldn't place $blockName exactly at ($x, $y, $z) (blocked/unsupported), so placed it " +
-                        "at the nearest free neighbor (${landed.x}, ${landed.y}, ${landed.z}) instead.")
+            val result = agent.inventoryOps.withTemporaryItem(blockId) {
+                val landed = agent.blockInteraction.placeWithNeighbourFallback(pos)
+                when {
+                    landed == null -> ToolResult.failed(
+                        "Couldn't place $blockName at or next to ($x, $y, $z): placing does not work here. " +
+                            "The spot and its neighbors are all blocked, unsupported, or open air. " +
+                            "Move onto clear, solid ground and try again.", ToolCodes.PLACE_FAILED)
+                    landed == pos -> {
+                        rememberPlacement(agent, blockId, pos)
+                        ToolResult.ok("Placed $blockName at ($x, $y, $z)")
+                    }
+                    else -> {
+                        rememberPlacement(agent, blockId, landed)
+                        ToolResult.ok("Couldn't place $blockName exactly at ($x, $y, $z) (blocked/unsupported), so placed it " +
+                            "at the nearest free neighbor (${landed.x}, ${landed.y}, ${landed.z}) instead.")
+                    }
                 }
             }
+            return result ?: ToolResult.failed("No '$blockName' in inventory to place. Check your items or craft/obtain it first.", ToolCodes.MISSING_ITEM)
         }
 
-        val hasSurface = Direction.entries.any {
-            val s = world.getBlockState(pos.relative(it))
-            !s.isAir && s.fluidState.isEmpty
+        val hasSurface = onMainThread {
+            Direction.entries.any {
+                val s = world.getBlockState(pos.relative(it))
+                !s.isAir && s.fluidState.isEmpty
+            }
         }
         if (!hasSurface) {
             return ToolResult.failed("Cannot place $blockName at ($x, $y, $z): the spot is floating in air with no adjacent block to place against. " +
                 "Place it next to or on top of an existing block, or build a support block first.", ToolCodes.PLACE_FAILED)
         }
 
-        val success = agent.blockInteraction.placeBlock(pos)
-        val placed = !world.getBlockState(pos).isAir
-        if (success && placed) {
+        val placed = agent.inventoryOps.withTemporaryItem(blockId) {
+            agent.blockInteraction.placeBlock(pos) && onMainThread { !world.getBlockState(pos).isAir }
+        } ?: return ToolResult.failed("No '$blockName' in inventory to place. Check your items or craft/obtain it first.", ToolCodes.MISSING_ITEM)
+        if (placed) {
             rememberPlacement(agent, blockId, pos)
             return ToolResult.ok("Placed $blockName at ($x, $y, $z)")
         }
 
-        val nowDist = player.blockPosition().distManhattan(pos)
+        val nowDist = onMainThread { player.blockPosition().distManhattan(pos) }
         return ToolResult.failed("Tried to place $blockName at ($x, $y, $z) but it didn't appear. " +
             "Likely causes: out of reach (you are $nowDist blocks away, need <= $REACH), the placement face was obstructed, " +
             "or you couldn't aim at a clickable surface. Move directly adjacent to the spot and retry.", ToolCodes.PLACE_FAILED)

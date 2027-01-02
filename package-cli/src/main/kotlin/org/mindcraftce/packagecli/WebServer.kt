@@ -206,7 +206,7 @@ class WebServer(
                         req.str("server")?.ifBlank { null },
                         req.str("apiBind")?.ifBlank { null } ?: "127.0.0.1",
                         req.int("apiPort"),
-                        req.str("memory")?.ifBlank { null } ?: "3G",
+                        req.str("memory")?.ifBlank { null } ?: "1G",
                         offline = req.bool("offline") == true,
                     )
                 })
@@ -618,7 +618,7 @@ class WebServer(
                     throw PackageException("the research bot runs ${(existing["loader"] as JsonPrimitive).content}; this mod is for $loader")
                 }
                 send(ex, 202, submit("research", "Start the research bot", setOf("bot:${Commands.RESEARCH_BOT}", "research")) { cmds, job ->
-                    if (existing["exists"] != JsonPrimitive(true)) cmds.researchAdd(loader, "2G")
+                    if (existing["exists"] != JsonPrimitive(true)) cmds.researchAdd(loader, "1536M")
                     val bot = layout.bot(Commands.RESEARCH_BOT)
                     if (bot.meta().account == null && !bot.meta().offline) {
                         job.line("The research bot needs a Minecraft account: log it in (a playing bot's account works, it plays alone).")

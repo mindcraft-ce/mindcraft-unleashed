@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.mindcraftce.mindcraftUnleashed.core.LenientJson
+import org.mindcraftce.mindcraftUnleashed.core.SharedHttp
 import org.mindcraftce.mindcraftUnleashed.client.agent.Agent
 import org.mindcraftce.mindcraftUnleashed.client.config.HttpAccessConfig
 import org.mindcraftce.mindcraftUnleashed.client.config.WebSearchConfig
@@ -27,8 +28,7 @@ import java.net.http.HttpResponse
 import java.time.Duration
 
 object WebAccess {
-    private val client: HttpClient = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
-        .connectTimeout(Duration.ofSeconds(10)).build()
+    private val client: HttpClient get() = SharedHttp.default
 
     class Blocked(message: String) : Exception(message)
 
@@ -111,7 +111,7 @@ object WebAccess {
         }
         val req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(cfg.timeoutSeconds.toLong().coerceIn(1, 120))).header("User-Agent", "MindcraftUnleashed-bot")
         headers.forEach { (k, v) -> req.header(k, v) }
-        val res = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(10)).build()
+        val res = SharedHttp.followingRedirects
             .send(req.build(), HttpResponse.BodyHandlers.ofString())
         if (res.statusCode() == 403 && cfg.provider.equals("searxng", true)) {
             throw Blocked("SearXNG refused the JSON format (403): add json under search.formats in its settings.yml")
@@ -146,7 +146,7 @@ object WebAccess {
             .timeout(Duration.ofSeconds(cfg.timeoutSeconds.toLong().coerceIn(15, 120)))
             .header("Authorization", "Bearer $key").header("Content-Type", "application/json").header("X-Title", "Mindcraft Unleashed")
             .POST(HttpRequest.BodyPublishers.ofString(body)).build()
-        val res = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build().send(req, HttpResponse.BodyHandlers.ofString())
+        val res = SharedHttp.default.send(req, HttpResponse.BodyHandlers.ofString())
         if (res.statusCode() !in 200..299) throw Blocked("openrouter.ai answered HTTP ${res.statusCode()}: ${res.body().take(200)}")
         val json = runCatching { LenientJson.parseToJsonElement(res.body()) as JsonObject }.getOrElse { throw Blocked("openrouter.ai did not answer JSON") }
         val message = ((json["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)?.get("message") as? JsonObject

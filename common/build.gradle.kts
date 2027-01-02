@@ -4,7 +4,10 @@ plugins {
     id("dev.architectury.loom-no-remap")
 }
 
-sourceSets.main { kotlin.srcDirs("../core/src/main/kotlin", "src/compat/${property("compat")}/kotlin") }
+sourceSets.main {
+    kotlin.srcDirs("../core/src/main/kotlin", "src/compat/${property("compat")}/kotlin")
+    java.srcDir("src/compat/${property("compat")}/java")
+}
 
 val graal = property("graal_version")
 val serialization = "org.jetbrains.kotlinx:kotlinx-serialization-json:${property("kotlinx_serialization_version")}"

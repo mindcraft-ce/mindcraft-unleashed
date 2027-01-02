@@ -39,8 +39,8 @@ class IdleLook(private val agent: Agent) {
         val now = System.currentTimeMillis()
         if (player == null || !player.isAlive || client.level == null || client.currentScreen() != null ||
             !agent.config.behavior.idleLook || agent.actionManager.isBusy || agent.modeRunner.isRunning ||
-            agent.navigation.isPathing) {
-            idle(now)
+            agent.navigation.isControllingMovement) {
+            idle(now, player)
             return
         }
         lastYaw?.let { yaw ->
@@ -64,9 +64,14 @@ class IdleLook(private val agent: Agent) {
         lastPitch = player.xRot
     }
 
-    private fun idle(now: Long) {
+    private fun idle(now: Long, player: LocalPlayer? = null) {
         lastYaw = null
         focus = null
+        glanceEntity = null
+        if (player != null) {
+            glanceYaw = player.yRot
+            glancePitch = player.xRot
+        }
         nextGlanceAt = now + 800
     }
 

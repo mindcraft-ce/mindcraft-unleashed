@@ -92,9 +92,12 @@ class Building(
             // don't jump into a low ceiling and place at head height
             if (onMainThread { client.level?.getBlockState(feet.above(2))?.let { !it.isAir && !it.canBeReplaced() } != false }) return placed
             inventoryOps.equip(blockId)
-            onMainThread { client.options.keyJump.isDown = true }
-            delay(280) // near top of the jump
-            onMainThread { client.options.keyJump.isDown = false }
+            try {
+                onMainThread { client.options.keyJump.isDown = true }
+                delay(280) // near top of the jump
+            } finally {
+                cleanup { onMainThread { client.options.keyJump.isDown = false } }
+            }
             if (blockInteraction.placeBlock(feet, sneak = false)) placed++
             delay(250)
         }
@@ -284,8 +287,8 @@ class Building(
                 tilled++
                 continue
             }
-            if (!world.getBlockState(pos.above()).isAir && !blockInteraction.dig(pos.above())) continue
             if (!navigation.isWithinReach(pos, 4.0)) navigation.goNear(pos, 3)
+            if (onMainThread { !world.getBlockState(pos.above()).isAir } && !blockInteraction.dig(pos.above())) continue
             if (!inventoryOps.equip(hoe)) return "Lost the hoe while tilling after $tilled cells."
             blockInteraction.interact(pos, face = Direction.UP)
             if (awaitUntil(600, intervalMs = 50) { idAt(pos) == farmland }) tilled++

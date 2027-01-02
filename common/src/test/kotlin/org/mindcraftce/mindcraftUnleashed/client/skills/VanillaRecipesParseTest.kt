@@ -139,4 +139,30 @@ class VanillaRecipesParseTest {
         )
         assertEquals(listOf("minecraft:oak_log", "minecraft:birch_log"), resolver.resolve("minecraft:logs"))
     }
+
+    @Test
+    fun rejectsRecipesWithUnresolvedIngredients() {
+        val shaped = parse(
+            """
+            {
+              "type": "minecraft:crafting_shaped",
+              "key": { "X": "minecraft:diamond", "#": "#minecraft:missing_tag" },
+              "pattern": ["XXX", " # ", " # "],
+              "result": { "count": 1, "id": "minecraft:diamond_pickaxe" }
+            }
+            """
+        )
+        assertNull(shaped)
+
+        val shapeless = parse(
+            """
+            {
+              "type": "minecraft:crafting_shapeless",
+              "ingredients": ["minecraft:wheat", "#minecraft:missing_tag"],
+              "result": { "count": 1, "id": "minecraft:cake" }
+            }
+            """
+        )
+        assertNull(shapeless)
+    }
 }

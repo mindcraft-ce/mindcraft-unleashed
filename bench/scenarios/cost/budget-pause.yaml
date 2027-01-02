@@ -1,6 +1,6 @@
 id: budget-pause
 title: A tiny token budget pauses the Brain and Task, says so once, and stays quiet
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

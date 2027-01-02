@@ -7,9 +7,9 @@ class UsageException(message: String) : Exception(message)
 data class Options(
     val command: String = "run",
     val target: String = "",
-    val mc: String = "26.3",
+    val mc: String = "26.4.1",
     val client: String = "prism",
-    val instance: String = "26.3",
+    val instance: String = "26.4.1",
     val prismDir: Path = Path.of(System.getProperty("user.home"), ".local", "share", "PrismLauncher"),
     val loader: String = "fabric",
     val models: List<String> = emptyList(),
@@ -36,13 +36,13 @@ object Cli {
         Usage: bench [run] <suite|scenario.yaml> [options]
                bench list [suite]
 
-          --mc <version>          Minecraft version (default 26.3)
+          --mc <version>          Minecraft version (default 26.4.1)
           --client prism|headlessmc
                                   prism: a PrismLauncher instance with your account (default)
                                   headlessmc: offline headless client, CI only (needs CI=true)
           --loader fabric|neoforge
                                   mod loader (default fabric; prism needs an instance of that loader)
-          --instance <name>       Prism instance (default 26.3)
+          --instance <name>       Prism instance (default 26.4.1)
           --prism-dir <path>      PrismLauncher data dir (default ~/.local/share/PrismLauncher)
           --model <id[,id]>       LLM model(s); several run the suite once per model, one table each
                                   (default: the client's configured one)

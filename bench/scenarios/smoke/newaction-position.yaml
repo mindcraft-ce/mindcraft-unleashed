@@ -1,6 +1,6 @@
 id: newaction-position
 title: Write a newAction script that says the bot's position in chat
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

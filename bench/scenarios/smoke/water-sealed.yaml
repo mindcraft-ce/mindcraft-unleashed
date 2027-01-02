@@ -1,6 +1,6 @@
 id: water-sealed
 title: Explore north from water sealed in by barrier walls and a roof; explore must report no progress
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

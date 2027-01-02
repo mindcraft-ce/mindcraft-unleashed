@@ -1,6 +1,6 @@
 id: stone-tools
 title: Wood to a stone pickaxe from an empty inventory in a forest
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   # seed 4242 spawns on snowy plains, nearest forest is around (225, 157)
   seed: "4242"

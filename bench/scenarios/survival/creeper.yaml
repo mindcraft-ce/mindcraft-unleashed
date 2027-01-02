@@ -1,6 +1,6 @@
 id: creeper
 title: Kill a creeper on open flat ground without letting it explode
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

@@ -169,5 +169,7 @@ class ScenarioTest {
         assertTrue(smoke.size >= 7, "smoke has ${smoke.size} scenarios")
         assertTrue(smoke.all { it.suite == "smoke" && it.success.isNotEmpty() })
         assertNull(smoke.firstOrNull { !it.appliesTo("26.3") })
+        assertNull(smoke.firstOrNull { !it.appliesTo("26.4") })
+        assertNull(smoke.firstOrNull { !it.appliesTo("26.4.1") })
     }
 }

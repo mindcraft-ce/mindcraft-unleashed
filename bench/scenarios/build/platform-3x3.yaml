@@ -1,6 +1,6 @@
 id: platform-3x3
 title: Place a 3x3 cobblestone platform at given coordinates
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

@@ -95,7 +95,7 @@ class BotDir(layout: Layout, val name: String) {
 @Serializable
 data class PackageState(
     val javaHome: String? = null,
-    // loader -> headlessmc version string (e.g. "fabric 26.3 0.19.5")
+    // loader -> headlessmc version string (e.g. "fabric 26.4.1 0.20.1")
     val installed: Map<String, String> = emptyMap(),
     val server: ServerState? = null,
 )

@@ -86,12 +86,19 @@ val assemblePack by tasks.registering(Sync::class) {
         from(packNeoforge)
     }
     into("defaults") { from("src/package/defaults") }
+    val fabricLoaderVersion = project.property("loader_version") as String
+    val neoforgeVersion = project.property("neoforge_version") as String
     val cli = files(cliJar)
     inputs.files(cli)
+    inputs.property("modVersion", modVersion)
+    inputs.property("minecraft", mc)
+    inputs.property("compat", compat)
+    inputs.property("fabricLoader", fabricLoaderVersion)
+    inputs.property("neoforge", neoforgeVersion)
     doLast {
         val sources = pack.sources("mods") + packNeoforge.sources("neoforge-mods")
         val args = mutableListOf("write-manifest", out.get().asFile.absolutePath, "--mod-version", modVersion, "--minecraft", mc, "--compat", compat,
-            "--fabric-loader", rootProject.property("loader_version") as String, "--neoforge", project.property("neoforge_version") as String)
+            "--fabric-loader", fabricLoaderVersion, "--neoforge", neoforgeVersion)
         sources.forEach { args += listOf("--source-of", it) }
         providers.javaexec {
             classpath(cli)
@@ -168,7 +175,7 @@ val distTasks = platforms.associateWith { platform ->
                 include("mindcraft", "mindcraft.cmd")
                 filePermissions { unix("rwxr-xr-x") }
             }
-            from(rootProject.file("PACKAGE.md"), rootProject.file("LICENSE.txt"))
+            from(rootProject.file("LICENSE.txt"))
         }
     }
 }

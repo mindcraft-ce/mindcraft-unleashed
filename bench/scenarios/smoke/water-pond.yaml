@@ -1,6 +1,6 @@
 id: water-pond
 title: Walk out of a one-deep pond to a point on land
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

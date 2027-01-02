@@ -1,6 +1,6 @@
 id: die-twice-at-night
 title: Die at night, die again on the way to the drops, and abandon the recovery
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

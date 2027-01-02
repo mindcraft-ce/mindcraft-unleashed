@@ -1,6 +1,6 @@
 id: cct-printer-container
 title: "container on CC: Tweaked blocks: list a printer's slots, deposit and withdraw paper and ink, put a floppy into a disk drive"
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

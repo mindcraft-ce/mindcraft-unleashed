@@ -1,6 +1,6 @@
 id: table-in-pocket
 title: Craft a wooden pickaxe while shut in a one-block stone pocket (station placement has no free cell)
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

@@ -1,6 +1,6 @@
 id: three-nights
 title: Survive three consecutive nights from an empty inventory on a normal world (about 50 minutes)
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: normal

@@ -1,6 +1,6 @@
 id: combat-zombie
 title: Kill a zombie on open flat ground with a given sword
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

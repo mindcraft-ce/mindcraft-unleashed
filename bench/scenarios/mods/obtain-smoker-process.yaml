@@ -1,6 +1,6 @@
 id: obtain-smoker-process
 title: obtain cooked beef through a smoker machine file (Process strategy from a JSON pack)
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

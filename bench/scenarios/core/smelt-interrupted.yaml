@@ -1,6 +1,6 @@
 id: smelt-interrupted
 title: Pass on the first ingot while a long smelt still runs, so the stop and disconnect land mid-smelt (the next reset must settle)
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

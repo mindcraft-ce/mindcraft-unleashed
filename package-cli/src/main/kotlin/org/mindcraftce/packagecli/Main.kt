@@ -47,7 +47,7 @@ val USAGE = """
                                  take it from one bot (the server), or from all and the package
       mods enable|disable <loader:modid> --bot <name>|--server
       mods update [<loader:modid>...]  newest builds, for everyone that has them
-      update [<package.zip|dir>] [--check] [--version <tag>] [--mc <26.1|26.2|26.3>] [--yes]
+      update [<package.zip|dir>] [--check] [--version <tag>] [--mc <26.1|26.2|26.3|26.4>] [--yes]
                                  update from GitHub releases (or a local zip/dir); bots, accounts and settings stay
       web [--port 8070] [--host 127.0.0.1] [--open]
                                  the control UI in a browser: bots, logins, server, logs, settings

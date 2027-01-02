@@ -1,6 +1,6 @@
 id: pack-absent-mod
 title: A pack for a mod that is not installed (computercraft/) stays unloaded; its tool is not registered
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

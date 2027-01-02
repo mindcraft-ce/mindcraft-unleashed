@@ -1,6 +1,6 @@
 id: low-health-regen
 title: Eat above 14 hunger when injured to regenerate and survive zombies
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

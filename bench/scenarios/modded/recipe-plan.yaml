@@ -1,6 +1,6 @@
 id: cct-recipe-plan
 title: "CC: Tweaked recipes in the index: recipe and obtain(plan=true) on computercraft:computer_normal, recipe on a turtle (CC's own shaped serializer)"
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

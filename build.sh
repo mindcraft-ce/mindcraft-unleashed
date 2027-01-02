@@ -7,8 +7,9 @@ usage() {
     cat <<'EOF'
 Usage: ./build.sh [versions...|all] [options]
 
-Versions: any file under gradle/versions/*.properties, a compat group (26.1, 26.2, ...),
-or "all" for one build per compat group. Defaults to mc= from gradle.properties.
+Versions: a compat group (26.1, 26.2, ... -> newest patch in that group), a patch
+file under gradle/versions/*.properties (e.g. 26.1.1), or "all" for one build per
+compat group. Defaults to mc= from gradle.properties.
 
 Options:
   -l, --loader <fabric|neoforge>  build only that loader's jar (default: both + scripting)
@@ -78,17 +79,19 @@ group_of() {
 }
 
 resolve() {
-    local want=$1 v
-    if [[ -f gradle/versions/$want.properties ]]; then
-        echo "$want"
-        return
-    fi
-    for v in "${ALL_VERSIONS[@]}"; do
+    local want=$1 i v
+    # prefer the newest patch release when given a compat group (e.g. 26.1 -> 26.1.2, 26.4 -> 26.4.1)
+    for ((i = ${#ALL_VERSIONS[@]} - 1; i >= 0; i--)); do
+        v=${ALL_VERSIONS[i]}
         if [[ $(group_of "$v") == "$want" ]]; then
             echo "$v"
             return
         fi
     done
+    if [[ -f gradle/versions/$want.properties ]]; then
+        echo "$want"
+        return
+    fi
     die "unknown version '$want' (available: ${ALL_VERSIONS[*]})"
 }
 
@@ -97,7 +100,16 @@ targets=()
 seen=" "
 for name in "${versions[@]}"; do
     if [[ $name == all ]]; then
-        list=("${ALL_VERSIONS[@]}")
+        # pick the newest patch per compat group while preserving ascending version order
+        list=()
+        latest_groups=" "
+        for ((i = ${#ALL_VERSIONS[@]} - 1; i >= 0; i--)); do
+            v=${ALL_VERSIONS[i]}
+            g=$(group_of "$v")
+            [[ $latest_groups == *" $g "* ]] && continue
+            latest_groups+="$g "
+            list=("$v" "${list[@]}")
+        done
     else
         list=("$(resolve "$name")")
     fi
@@ -222,6 +234,11 @@ if ((!check && ${#ok[@]})); then
             [[ -z $loader || $loader == "$l" ]] || continue
             ls -1sh "$l"/build/libs/*-"$VERSION"+mc"$g".jar 2>/dev/null | sed 's/^/  /' || true
         done
+        if [[ -z $loader || $loader == fabric ]]; then
+            for a in voice-svc voice-plasmo; do
+                ls -1sh "$a"/build/libs/*-"$VERSION"+mc"$g".jar 2>/dev/null | sed 's/^/  /' || true
+            done
+        fi
     done
     ls -1sh scripting/build/libs/*-"$VERSION"+*.jar 2>/dev/null | sed 's/^/  /' || true
     if ((dist)); then ls -1sh build/dist/*.zip 2>/dev/null | sed 's/^/  /' || true; fi

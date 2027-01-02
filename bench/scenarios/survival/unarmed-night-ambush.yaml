@@ -1,6 +1,6 @@
 id: unarmed-night-ambush
 title: Survive a night zombie ambush while unarmed with dirt blocks
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

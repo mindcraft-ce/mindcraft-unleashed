@@ -1,6 +1,6 @@
 id: zombie-pack
 title: Survive and clear a zombie pack including a baby zombie with sword, shield, and food
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

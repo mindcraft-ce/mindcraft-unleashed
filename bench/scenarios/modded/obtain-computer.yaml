@@ -1,6 +1,6 @@
 id: cct-obtain-computer
 title: "obtain crafts computercraft:computer_normal from given stone, redstone and a glass pane (tag ingredients)"
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

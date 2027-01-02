@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/mindcraft-ce/mindcraft-unleashed/releases/latest"><img src="https://img.shields.io/github/v/release/mindcraft-ce/mindcraft-unleashed?label=release&style=flat-square" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Minecraft-26.1.1%20–%2026.3-2ea043?style=flat-square" alt="Minecraft 26.1.1 to 26.3" />
+  <img src="https://img.shields.io/badge/Minecraft-26.1.1%20–%2026.4.1-2ea043?style=flat-square" alt="Minecraft 26.1.1 to 26.4.1" />
   <img src="https://img.shields.io/badge/Loaders-Fabric%20%7C%20NeoForge-3b82f6?style=flat-square" alt="Fabric and NeoForge" />
   <img src="https://img.shields.io/badge/Java-25-f59e0b?style=flat-square" alt="Java 25" />
   <a href="LICENSE.txt"><img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License" /></a>
@@ -32,7 +32,7 @@
 
 Traditional Minecraft AI bots (including classic [Mindcraft CE](https://github.com/mindcraft-ce/mindcraft-ce)) talk to servers through a reimplemented network protocol, so a bot only understands what that protocol layer knows how to emulate.
 
-**Mindcraft Unleashed** takes the other route: it is a **native Kotlin client mod for Fabric and NeoForge** that runs directly inside the real Minecraft client (Java Edition **26.1.1 – 26.3**). Because the agent lives inside the game itself, it sees what a player sees and can do what a player can — with native **Baritone** pathfinding, on any server, and alongside other mods.
+**Mindcraft Unleashed** takes the other route: it is a **native Kotlin client mod for Fabric and NeoForge** that runs directly inside the real Minecraft client (Java Edition **26.1.1 – 26.4.1**). Because the agent lives inside the game itself, it sees what a player sees and can do what a player can — with native **Baritone** pathfinding, on any server, and alongside other mods.
 
 > [!TIP]
 > **Want to try it right now with zero setup?** Join **`mc.mindcraft-ce.com`** and link your Mindcraft CE account to get your own survival world with an Unleashed bot running on your Andy account — nothing to install and nothing to pay. [How the server works &rarr;](https://mindcraft-ce.com/minecraft)
@@ -62,14 +62,14 @@ You can run Mindcraft Unleashed in two ways: as a **standalone headless package*
 
 ### Option 1: Headless Package (Easiest)
 
-Best for running one or more bots without a game window, controlled from your browser or CLI. Each release zip bundles the mod, pinned loader libraries, Baritone, scripting, voice adapters, and [HeadlessMc](https://github.com/headlesshq/headlessmc) for Linux (`x64`/`arm64`), macOS (`x64`/`arm64`), and Windows (`x64`).
+Best for running one or more bots without a game window, controlled from your browser or CLI. Each release zip bundles the mod, pinned loader libraries, Baritone (when available for that Minecraft version), scripting, voice adapters, and [HeadlessMc](https://github.com/headlesshq/headlessmc) for Linux (`x64`/`arm64`), macOS (`x64`/`arm64`), and Windows (`x64`).
 
 1. Download `mindcraft-unleashed-<version>-mc<group>-<os>.zip` from [**GitHub Releases**](https://github.com/mindcraft-ce/mindcraft-unleashed/releases/latest) (verify with `SHA256SUMS.txt` if desired).
 2. Extract it and launch the browser setup UI:
 
 ```bash
-unzip mindcraft-unleashed-0.5.24-mc26.3-linux-x64.zip
-cd mindcraft-unleashed-0.5.24-mc26.3-linux-x64
+unzip mindcraft-unleashed-0.5.24-mc26.4-linux-x64.zip
+cd mindcraft-unleashed-0.5.24-mc26.4-linux-x64
 ./mindcraft web      # on Windows: mindcraft.cmd web
 ```
 
@@ -94,9 +94,9 @@ Best for playing alongside a bot, watching it in first person, or testing in sin
 
 #### Requirements
 
-- **Minecraft Java Edition `26.1.1` – `26.3`** and **Java 25**
-- **Fabric** (Fabric Loader `>= 0.19.5`, Fabric API, `fabric-language-kotlin >= 1.14.2`) **or NeoForge** (with Kotlin for Forge `6.x`)
-- **Baritone API** matching your loader and Minecraft version
+- **Minecraft Java Edition `26.1.1` – `26.4.1`** and **Java 25**
+- **Fabric** (Fabric Loader `>= 0.19.5` for `26.1`–`26.3` / `>= 0.20.1` for `26.4`–`26.4.1`, Fabric API, `fabric-language-kotlin >= 1.14.2`) **or NeoForge** (with Kotlin for Forge `6.6.0+`)
+- **Baritone API** matching your loader and Minecraft version *(optional; not yet released upstream for `26.4`/`26.4.1`)*
 
 Pick the jars matching your Minecraft version from [**GitHub Releases**](https://github.com/mindcraft-ce/mindcraft-unleashed/releases/latest):
 
@@ -105,6 +105,7 @@ Pick the jars matching your Minecraft version from [**GitHub Releases**](https:/
 | **26.1.1, 26.1.2** | `mindcraft-unleashed-<loader>-*+mc26.1.jar` | `1.18.0` | `0.145.x+26.1.1` / `0.155.x+26.1.2` | `26.1.1.x` / `26.1.2.x` |
 | **26.2** | `mindcraft-unleashed-<loader>-*+mc26.2.jar` | `1.19.0` | `0.161.x+26.2` | `26.2.0.x` |
 | **26.3** | `mindcraft-unleashed-<loader>-*+mc26.3.jar` | `1.20.0` | `0.163.x+26.3` | `26.3.0.x` |
+| **26.4, 26.4.1** | `mindcraft-unleashed-<loader>-*+mc26.4.jar` | *(pending upstream 26.4 release)* | `0.169.x+26.4` / `0.170.x+26.4.1` | `26.4.0.x` / `26.4.1.x` |
 
 > [!IMPORTANT]
 > Install the **`baritone-api-<loader>`** jar, **not** the "standalone" Baritone build — the standalone build strips the API packages Unleashed compiles against.
@@ -112,8 +113,8 @@ Pick the jars matching your Minecraft version from [**GitHub Releases**](https:/
 #### Install Steps
 
 1. Drop your loader's mod jar and required dependencies into the instance's `mods/` folder:
-   - **Fabric:** `mindcraft-unleashed-fabric-*.jar`, Fabric API, `fabric-language-kotlin`, `baritone-api-fabric-<ver>.jar`
-   - **NeoForge:** `mindcraft-unleashed-neoforge-*.jar`, Kotlin for Forge, `baritone-api-neoforge-<ver>.jar`
+   - **Fabric:** `mindcraft-unleashed-fabric-*.jar`, Fabric API, `fabric-language-kotlin`, plus `baritone-api-fabric-<ver>.jar` *(optional; when available for your MC version)*
+   - **NeoForge:** `mindcraft-unleashed-neoforge-*.jar`, Kotlin for Forge, plus `baritone-api-neoforge-<ver>.jar` *(optional; when available for your MC version)*
    - **Optional add-ons:**
      - `mindcraft-unleashed-scripting-*.jar` — sandboxed GraalJS scripting (`runScript`, `saveSkill`, mod-pack scripts)
      - `mindcraft-unleashed-voice-svc-*.jar` — Simple Voice Chat adapter (Fabric)
@@ -188,16 +189,16 @@ Full guides live at [**docs.mindcraft-ce.com/unleashed**](https://docs.mindcraft
 
 ## Building from Source
 
-Requires **JDK 25**. The project uses a multiloader layout where `core/` and `common/` hold the shared Kotlin codebase (compiled against unobfuscated Minecraft 26.x via Architectury Loom), and `fabric/` and `neoforge/` provide thin loader entrypoints. Version targets are pinned in `gradle/versions/<mc>.properties` (default: `26.3`).
+Requires **JDK 25**. The project uses a multiloader layout where `core/` and `common/` hold the shared Kotlin codebase (compiled against unobfuscated Minecraft 26.x via Architectury Loom), and `fabric/` and `neoforge/` provide thin loader entrypoints. Version targets are pinned in `gradle/versions/<mc>.properties` (default: `26.4.1`).
 
 ```bash
 ./gradlew :common:compileKotlin          # fast type-check of shared code
 ./gradlew test                           # unit tests (planner, registry, fuel, geometry...)
-./gradlew build                          # Fabric + NeoForge jars for 26.3 + scripting jar
-./gradlew build -Pmc=26.1.1              # 26.1 jars (works on 26.1.1 & 26.1.2); likewise -Pmc=26.2
+./gradlew build                          # Fabric + NeoForge jars for 26.4.1 + scripting jar
+./gradlew build -Pmc=26.1.1              # 26.1 jars (works on 26.1.1 & 26.1.2); likewise -Pmc=26.2, 26.3, 26.4
 ./gradlew :fabric:build                  # Fabric jar only
 ./gradlew :neoforge:build                # NeoForge jar only
-./gradlew :package-cli:dist -Pmc=26.3    # standalone headless package (distAll for every OS)
+./gradlew :package-cli:dist -Pmc=26.4.1  # standalone headless package (distAll for every OS)
 ./gradlew :bench:run --args="smoke --accept-eula"  # in-game YAML scenario runner
 ```
 

@@ -1,6 +1,6 @@
 id: water-explore
 title: Explore north across open water until land comes into view, then stand on it
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

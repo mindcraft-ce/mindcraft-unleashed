@@ -1,6 +1,6 @@
 id: pack-tool
 title: The model finds and calls a tool a pack script registered
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

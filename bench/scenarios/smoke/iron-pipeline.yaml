@@ -1,6 +1,6 @@
 id: iron-pipeline
 title: Wooden pickaxe to 3 smelted iron ingots from a placed stone outcrop
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

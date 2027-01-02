@@ -1,6 +1,6 @@
 id: stonecutter-button
 title: Cut stone into stairs at a stonecutter with the container tool's menu button
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

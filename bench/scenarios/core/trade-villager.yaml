@@ -1,6 +1,6 @@
 id: trade-villager
 title: Buy bread from a farmer villager with carried emeralds (specialist trade tool)
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

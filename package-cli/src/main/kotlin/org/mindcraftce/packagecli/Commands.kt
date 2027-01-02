@@ -875,7 +875,7 @@ class Commands(
             if (cur.exists()) cur.moveTo(backup.resolve(dir))
             next.home.resolve(dir).copyToRecursively(cur, followLinks = false, overwrite = true)
         }
-        for (file in listOf("mindcraft", "mindcraft.cmd", "PACKAGE.md", "LICENSE.txt")) {
+        for (file in listOf("mindcraft", "mindcraft.cmd", "LICENSE.txt")) {
             val src = next.home.resolve(file)
             val dst = layout.home.resolve(file)
             if (!src.exists() || (dst.exists() && dst.readBytes().contentEquals(src.readBytes()))) continue

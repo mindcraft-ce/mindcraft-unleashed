@@ -1,6 +1,6 @@
 id: explore-detour
 title: Explore north from a soul-sand corridor whose only way out is a 200-block detour; the 45 s no-gain guard must end the leg
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

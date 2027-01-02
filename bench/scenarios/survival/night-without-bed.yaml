@@ -1,6 +1,6 @@
 id: night-without-bed
 title: Survive a night in an open field with 32 dirt and no bed
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

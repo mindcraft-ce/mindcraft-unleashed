@@ -1,6 +1,6 @@
 id: fish-and-cook
 title: Fish a cod with a given rod and cook it in a carried furnace
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

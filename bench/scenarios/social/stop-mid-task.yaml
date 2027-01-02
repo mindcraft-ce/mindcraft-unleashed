@@ -1,6 +1,6 @@
 id: stop-mid-task
 title: Stop a long mining job when told to and stay stopped
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat

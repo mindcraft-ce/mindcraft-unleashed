@@ -1,6 +1,6 @@
 id: water-ocean
 title: Find dry land from the middle of a wide stretch of open water
-mc: [26.1, 26.2, 26.3]
+mc: [26.1, 26.2, 26.3, 26.4]
 world:
   seed: "4242"
   type: flat
